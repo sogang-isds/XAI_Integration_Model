@@ -8,6 +8,8 @@ wheels/
 
 # Virtual environments
 .venv
+.vscode
+
 checkpoints
 cm_logs
 data
