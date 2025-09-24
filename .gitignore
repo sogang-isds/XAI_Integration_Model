@@ -10,6 +10,9 @@ wheels/
 .venv
 .vscode
 
+# Environment variables
+.env
+
 checkpoints
 cm_logs
 data
