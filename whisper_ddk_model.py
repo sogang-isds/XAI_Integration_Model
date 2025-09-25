@@ -255,8 +255,19 @@ class DDKWhisperModel(pl.LightningModule):
         # 수동으로 리스트에 append할 필요가 없습니다.
 
     def on_validation_epoch_end(self):
-        outputs = self.all_gather(self.validation_step_outputs)
-        
+        outputs = self.validation_step_outputs
+        if len(outputs) == 0:
+            return
+
+        # DDP 환경에서 all_gather를 사용할 때 flatten 처리
+        if self.trainer.world_size > 1:
+            gathered_outputs = self.all_gather(outputs)
+            # gathered_outputs는 [world_size, batch_size, ...] 형태
+            flat_outputs = []
+            for rank_outputs in gathered_outputs:
+                flat_outputs.extend(rank_outputs)
+            outputs = flat_outputs
+
         all_preds = torch.cat([x['preds'] for x in outputs])
         all_true = torch.cat([x['true'] for x in outputs])
         avg_loss = torch.stack([x['val_loss'] for x in outputs]).mean()
@@ -272,13 +283,27 @@ class DDKWhisperModel(pl.LightningModule):
         macro_f1 = f1_score(true_np, preds_np, average='macro')
         micro_f1 = f1_score(true_np, preds_np, average='micro')
 
+        # Confusion Matrix 계산
+        cm = confusion_matrix(true_np, preds_np)
+
         # 로그 기록
         self.log("val/loss", avg_loss, prog_bar=True, on_epoch=True)
         self.log("val/macro_acc", macro_avg_acc, prog_bar=True, on_epoch=True)
         self.log("val/micro_acc", micro_avg_acc, prog_bar=True, on_epoch=True)
         self.log("val/micro_f1", micro_f1, prog_bar=True, on_epoch=True)
         self.log("val/macro_f1", macro_f1, prog_bar=True, on_epoch=True)
-        
+
+        # Validation 결과 출력 (테스트 모드일 때만)
+        if not self.training:
+            print("\n--- Validation Results ---")
+            print(f"Validation Macro Accuracy: {macro_avg_acc:.4f}")
+            print(f"Validation Micro Accuracy: {micro_avg_acc:.4f}")
+            print(f"Validation Macro F1 Score: {macro_f1:.4f}")
+            print(f"Validation Micro F1 Score: {micro_f1:.4f}")
+
+            print("\n--- Validation Confusion Matrix ---")
+            print(cm)
+
         if self.trainer.is_global_zero:
             current_epoch = self.current_epoch
             savename = f"./cm_logs/val_confusion_matrix_epoch{current_epoch}.png"
@@ -296,22 +321,47 @@ class DDKWhisperModel(pl.LightningModule):
         return {'preds': preds, 'true': y}
 
     def on_test_epoch_end(self):
-        outputs = self.all_gather(self.test_step_outputs)
+        outputs = self.test_step_outputs
+        if len(outputs) == 0:
+            return
+
+        # DDP 환경에서 all_gather를 사용할 때 flatten 처리
+        if self.trainer.world_size > 1:
+            gathered_outputs = self.all_gather(outputs)
+            # gathered_outputs는 [world_size, batch_size, ...] 형태
+            flat_outputs = []
+            for rank_outputs in gathered_outputs:
+                flat_outputs.extend(rank_outputs)
+            outputs = flat_outputs
+
         all_preds = torch.cat([x['preds'] for x in outputs])
         all_true = torch.cat([x['true'] for x in outputs])
-        
+
         macro_avg_acc = self.macro_avg_metric(all_preds, all_true)
         micro_avg_acc = self.micro_avg_metric(all_preds, all_true)
         true_np = all_true.cpu().numpy().flatten()
         preds_np = all_preds.cpu().numpy().flatten()
         macro_f1 = f1_score(true_np, preds_np, average='macro')
         micro_f1 = f1_score(true_np, preds_np, average='micro')
+
+        # Confusion Matrix 계산
+        cm = confusion_matrix(true_np, preds_np)
+
         print("\n--- Test Results ---")
         print(f"Test Macro Accuracy: {macro_avg_acc:.4f}")
         print(f"Test Micro Accuracy: {micro_avg_acc:.4f}")
         print(f"Test Macro F1 Score: {macro_f1:.4f}")
         print(f"Test Micro F1 Score: {micro_f1:.4f}")
+
+        print("\n--- Confusion Matrix ---")
+        print(cm)
+        
+        # test_cm 디렉토리가 없으면 생성
+        import os
+        os.makedirs("test_cm", exist_ok=True)
         self.cm_view(true_np, preds_np, subset="Test", savename="test_cm/test_confusion_matrix.png")
+
+        self.test_step_outputs.clear()
         # ⭐️ 10. [핵심 수정] Test 단계에서도 torchmetrics를 사용해 최종 성능을 계산합니다.
         # test_metrics_computed = self.test_metrics.compute()
         # print("\n--- Test Results ---")
@@ -343,6 +393,13 @@ class DDKWhisperModel(pl.LightningModule):
     def cm_view(self, true_y, pred_y, subset="Validation", savename="confusion_matrix.png"):
         # ⭐️ 권장: 이 함수는 순수하게 시각화만 담당하도록 단순화하는 것이 좋습니다.
         # 메트릭 계산은 torchmetrics가 담당합니다.
+
+        # 폴더가 없으면 생성
+        import os
+        save_dir = os.path.dirname(savename)
+        if save_dir and not os.path.exists(save_dir):
+            os.makedirs(save_dir, exist_ok=True)
+
         cf = confusion_matrix(true_y, pred_y)
         macro_avg_acc = self.macro_avg_metric(torch.tensor(pred_y).cuda(),torch.tensor(true_y).cuda())
         micro_avg_acc = self.micro_avg_metric(torch.tensor(pred_y).cuda(),torch.tensor(true_y).cuda())
@@ -364,14 +421,18 @@ if __name__ == "__main__":
     parser.add_argument('--n_gpu', type=int, default=4) # 사용될 GPU 수
     parser.add_argument('--n_classes', type=int, default=3)
     parser.add_argument("--numpy_path", type=str, default="data/train_severity.npy")
-    parser.add_argument('--train_csv_path', type=str, default="data/train_all.csv")
-    parser.add_argument('--valid_csv_path', type=str, default="data/valid_all.csv")
-    parser.add_argument('--test_csv_path', type=str, default="data/test_all.csv")
+    parser.add_argument('--train_csv_path', type=str, default="data/v1.9.2/train_complete.csv")
+    parser.add_argument('--valid_csv_path', type=str, default="data/v1.9.2/valid_complete.csv")
+    parser.add_argument('--test_csv_path', type=str, default="data/v1.9.2/test_complete.csv")
     parser.add_argument('--is_train', action = 'store_true', default=False)
     args = parser.parse_args()
 
     model = DDKWhisperModel(args=args)
-    
+
+    # checkpoints 디렉토리가 없으면 생성
+    import os
+    os.makedirs("checkpoints", exist_ok=True)
+
     checkpoint_callback = ModelCheckpoint(
         dirpath="checkpoints/",
         filename="whisper_{epoch:02d}_{macro_acc:.4f}",
@@ -408,4 +469,10 @@ if __name__ == "__main__":
         # log_every_n_steps=10
     )
         print("\nTesting the model...")
-        trainer.test(model, ckpt_path="checkpoints/whisper_epoch=66_macro_acc=0.0000.ckpt") # 가장 좋은 체크포인트로 테스트
+        # Validation 성능 평가
+        print("Evaluating on validation dataset...")
+        trainer.validate(model, ckpt_path="checkpoints/whisper_epoch=84_macro_acc=0.0000.ckpt")
+
+        # Test 성능 평가
+        print("Evaluating on test dataset...")
+        trainer.test(model, ckpt_path="checkpoints/whisper_epoch=84_macro_acc=0.0000.ckpt") # 가장 좋은 체크포인트로 테스트
