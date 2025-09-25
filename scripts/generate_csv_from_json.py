@@ -46,11 +46,8 @@ def extract_csv_data(json_data, base_path):
             # Generate paths for tasks 002, 003, 004, 005
             row = {'speaker_id': speaker_id, 'severity': severity}
 
-            # Create full paths based on the base path and wav file structure
-            full_wav_path = os.path.join(base_path, wav_path)
-
-            # Extract base pattern for generating other task paths
-            # Assuming pattern like: wav/SPEAKER_ID/SPEAKER_TASK.wav
+            # Extract base pattern for generating other task paths from JSON wav path
+            # JSON wav path format: wav/SPEAKER_ID_SEVERITY/SPEAKER_TASK_SEVERITY.wav
             wav_dir = os.path.dirname(wav_path)
             wav_filename = os.path.basename(wav_path)
 
@@ -63,17 +60,29 @@ def extract_csv_data(json_data, base_path):
                 speaker_part = parts[0]  # SPK017, SPK012, etc.
                 severity_part = parts[2] # 1, 2, etc.
 
-                # Generate paths for tasks 002, 003, 004, 005
+                # Generate paths for tasks 002, 003, 004, 005 and check if they exist
+                valid_paths = {}
                 for task_num in ['002', '003', '004', '005']:
                     task_filename = f"{speaker_part}_{task_num}_{severity_part}.wav"
                     task_path = os.path.join(base_path, wav_dir, task_filename)
-                    row[f'{task_num}_path'] = task_path
-            else:
-                # Fallback: use original path for all tasks
-                for task_num in ['002', '003', '004', '005']:
-                    row[f'{task_num}_path'] = full_wav_path
 
-            rows.append(row)
+                    # Check if file exists
+                    if os.path.exists(task_path):
+                        valid_paths[f'{task_num}_path'] = task_path
+                    else:
+                        valid_paths[f'{task_num}_path'] = None
+
+                # Only add row if at least one task file exists
+                if any(path is not None for path in valid_paths.values()):
+                    row.update(valid_paths)
+                    rows.append(row)
+            else:
+                # Fallback: check if original path exists
+                full_wav_path = os.path.join(base_path, wav_path)
+                if os.path.exists(full_wav_path):
+                    for task_num in ['002', '003', '004', '005']:
+                        row[f'{task_num}_path'] = full_wav_path
+                    rows.append(row)
 
     return rows
 
@@ -105,9 +114,16 @@ def generate_csv(json_file, output_file, base_path):
     # Sort by speaker_id
     df = df.sort_values('speaker_id')
 
+    # Count how many files exist per speaker
+    existing_files_count = 0
+    for _, row in df.iterrows():
+        file_count = sum(1 for col in ['002_path', '003_path', '004_path', '005_path']
+                        if pd.notna(row[col]) and row[col] is not None)
+        existing_files_count += file_count
+
     # Save to CSV
     df.to_csv(output_file, index=False)
-    print(f"Generated {output_file} with {len(df)} rows")
+    print(f"Generated {output_file} with {len(df)} speakers and {existing_files_count} existing audio files")
 
 
 def get_file_mappings(file_type="complete"):
@@ -132,7 +148,7 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description='Generate CSV files from JSON data')
-    parser.add_argument('--type', choices=['complete', 'all', 'both'], default='all',
+    parser.add_argument('--type', choices=['complete', 'all', 'both'], default='both',
                         help='Type of files to process: complete, all, or both (default: complete)')
     parser.add_argument('--debug', action='store_true',
                         help='Print debug information')

@@ -13,6 +13,7 @@ wheels/
 # Environment variables
 .env
 
+old
 checkpoints
 cm_logs
 data
