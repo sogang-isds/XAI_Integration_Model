@@ -1,0 +1,254 @@
+import torch
+import torch.nn as nn
+from torch.nn.utils.rnn import pad_sequence
+from torch.utils.data import DataLoader
+import pytorch_lightning as pl
+from pytorch_lightning.callbacks import ModelCheckpoint
+from transformers import WhisperModel, WhisperFeatureExtractor
+import torchmetrics
+from torchmetrics.classification import MulticlassAccuracy
+
+from argparse import ArgumentParser
+from sklearn.metrics import confusion_matrix, f1_score
+from sklearn.utils.class_weight import compute_class_weight
+import matplotlib.pyplot as plt
+import numpy as np
+import seaborn as sns
+
+from dataset import ParagraphDataset
+from common import AUDIO_DATA_HOME
+import os
+
+
+class WhisperPostProcessLayer(nn.Module):
+    def __init__(self, input_dim, output_dim=128, dropout_rate=0.3):
+        super(WhisperPostProcessLayer, self).__init__()
+
+        self.linear = nn.Linear(input_dim, output_dim)
+        self.batch_norm = nn.BatchNorm1d(output_dim)
+        self.relu = nn.ReLU()
+        self.dropout = nn.Dropout(dropout_rate)
+
+    def forward(self, whisper_features):
+        """
+        Args:
+            whisper_features: Whisper encoder output, shape (B, T, D)
+        Returns:
+            pooled_features: Global mean pooled features, shape (B, output_dim)
+        """
+        # Linear projection: B, T, D -> B, T, output_dim
+        x = self.linear(whisper_features)
+
+        # BatchNorm (need to transpose for BatchNorm1d)
+        x = x.transpose(1, 2)  # B, T, output_dim -> B, output_dim, T
+        x = self.batch_norm(x)  # B, output_dim, T
+        x = x.transpose(1, 2)  # B, output_dim, T -> B, T, output_dim
+
+        # Activation and dropout
+        x = self.relu(x)  # B, T, output_dim
+        x = self.dropout(x)  # B, T, output_dim
+
+        # Global mean pooling
+        pooled = torch.mean(x, dim=1)  # B, T, output_dim -> B, output_dim
+
+        return pooled
+
+
+class ParagraphWhisperModel(pl.LightningModule):
+    def __init__(self, args=None):
+        super().__init__()
+        self.save_hyperparameters(args)
+
+        self.n_classes = self.hparams.n_classes
+        self.lr = self.hparams.lr
+        self.batch_size = self.hparams.batch_size
+
+        # Whisper 모델 및 전처리기 설정
+        self.whisper_model = WhisperModel.from_pretrained("openai/whisper-small")
+        self.feature_extractor = WhisperFeatureExtractor.from_pretrained("openai/whisper-small")
+        whisper_hidden_size = self.whisper_model.config.d_model
+
+        # 단일 오디오 입력용 후처리 레이어
+        self.post_whisper_layer = WhisperPostProcessLayer(input_dim=whisper_hidden_size, output_dim=256, dropout_rate=0.3)
+
+        # 분류기
+        self.classifier = nn.Sequential(
+            nn.Linear(256, 128),
+            nn.BatchNorm1d(128),
+            nn.ReLU(),
+            nn.Dropout(p=0.3),
+            nn.Linear(128, self.n_classes)
+        )
+
+        # 손실 함수 설정 (class weight는 setup에서 계산)
+        self.loss_fn = nn.CrossEntropyLoss()
+
+        # TorchMetrics 설정
+        metrics = torchmetrics.MetricCollection({
+            'accuracy': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='micro'),
+            'macro_accuracy': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='macro'),
+            'macro_f1': torchmetrics.F1Score(task="multiclass", num_classes=self.n_classes, average='macro'),
+            'micro_f1': torchmetrics.F1Score(task="multiclass", num_classes=self.n_classes, average='micro')
+        })
+        self.train_metrics = metrics.clone(prefix='train/')
+        self.val_metrics = metrics.clone(prefix='val/')
+        self.test_metrics = metrics.clone(prefix='test/')
+        self.macro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='macro')
+        self.micro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='micro')
+
+        self.validation_step_outputs = []
+        self.test_step_outputs = []
+
+    def setup(self, stage: str):
+        # AUDIO_DATA_HOME 기준으로 경로 구성
+        segments_base = os.path.join(AUDIO_DATA_HOME, "split/006_segments")
+        metadata_path = os.path.join(AUDIO_DATA_HOME, "split/speaker_metadata_v1.9.2.json")
+
+        train_json = os.path.join(segments_base, "train_006_segments_complete.json")
+        valid_json = os.path.join(segments_base, "valid_006_segments_complete.json")
+        test_json = os.path.join(segments_base, "test_006_segments_complete.json")
+
+        self.train_dataset = ParagraphDataset(train_json, metadata_path, segments_base)
+        self.valid_dataset = ParagraphDataset(valid_json, metadata_path, segments_base)
+        self.test_dataset = ParagraphDataset(test_json, metadata_path, segments_base)
+
+        # Class weight 계산
+        train_labels = [sample['severity'] for sample in self.train_dataset.samples]
+        class_weights_val = torch.tensor(compute_class_weight(
+            class_weight='balanced',
+            classes=np.unique(train_labels),
+            y=train_labels
+        ), dtype=torch.float32)
+        self.register_buffer('class_weights', class_weights_val)
+        self.loss_fn = nn.CrossEntropyLoss(weight=class_weights_val, reduction='mean')
+
+        print(f"Class weights: {class_weights_val}")
+
+    def train_dataloader(self):
+        return DataLoader(self.train_dataset, batch_size=self.batch_size, num_workers=4, shuffle=True, pin_memory=True)
+
+    def val_dataloader(self):
+        return DataLoader(self.valid_dataset, batch_size=self.batch_size, num_workers=4, shuffle=False, pin_memory=True)
+
+    def test_dataloader(self):
+        return DataLoader(self.test_dataset, batch_size=1, num_workers=4, shuffle=False, pin_memory=True)
+
+    def forward(self, audio_input):
+        input_features = self.feature_extractor(audio_input.squeeze(1).tolist(), return_tensors="pt", sampling_rate=16000).input_features.to(self.device)
+        whisper_output = self.whisper_model.encoder(input_features).last_hidden_state
+        features = self.post_whisper_layer(whisper_output)
+        out = self.classifier(features)
+        return out
+
+    def _shared_step(self, batch):
+        audio, y = batch
+        audio = pad_sequence(audio, batch_first=True, padding_value=0)
+        logits = self(audio)
+        loss = self.loss_fn(logits, y)
+        preds = torch.argmax(logits, dim=-1)
+        return loss, y, preds
+
+    def training_step(self, batch, batch_idx):
+        loss, y, preds = self._shared_step(batch)
+        self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True)
+        self.train_metrics.update(preds, y)
+        return loss
+
+    def on_train_epoch_end(self):
+        self.log_dict(self.train_metrics.compute(), on_step=False, on_epoch=True)
+
+    def validation_step(self, batch, batch_idx):
+        loss, y, preds = self._shared_step(batch)
+        self.log("val/loss", loss, on_step=False, on_epoch=True, prog_bar=True)
+        self.val_metrics.update(preds, y)
+        self.validation_step_outputs.append({"y": y, "preds": preds})
+        return {"val_loss": loss, "y": y, "preds": preds}
+
+    def on_validation_epoch_end(self):
+        self.log_dict(self.val_metrics.compute(), on_step=False, on_epoch=True, prog_bar=True)
+
+        all_y = torch.cat([x["y"] for x in self.validation_step_outputs])
+        all_preds = torch.cat([x["preds"] for x in self.validation_step_outputs])
+        self.log("val/macro_acc", self.macro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True)
+        self.log("val/micro_acc", self.micro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True)
+        self.validation_step_outputs.clear()
+
+    def test_step(self, batch, batch_idx):
+        loss, y, preds = self._shared_step(batch)
+        self.test_metrics.update(preds, y)
+        self.test_step_outputs.append({"y": y, "preds": preds})
+        return {"test_loss": loss, "y": y, "preds": preds}
+
+    def on_test_epoch_end(self):
+        self.log_dict(self.test_metrics.compute(), on_step=False, on_epoch=True)
+
+        all_y = torch.cat([x["y"] for x in self.test_step_outputs])
+        all_preds = torch.cat([x["preds"] for x in self.test_step_outputs])
+
+        true_y = all_y.detach().cpu().numpy()
+        pred_y = all_preds.detach().cpu().numpy()
+
+        macro_acc = self.macro_avg_metric(all_preds, all_y)
+        micro_acc = self.micro_avg_metric(all_preds, all_y)
+
+        print(f"Test Macro Accuracy: {macro_acc:.4f}")
+        print(f"Test Micro Accuracy: {micro_acc:.4f}")
+        print(f"Test F1 Score: {f1_score(true_y, pred_y, average='macro'):.4f}")
+
+        # Confusion Matrix 출력
+        cf = confusion_matrix(true_y, pred_y)
+        fig, ax = plt.subplots(figsize=(8, 6))
+        sns.heatmap(cf, annot=True, fmt='d', cmap='Blues', ax=ax,
+                    xticklabels=['정상', '경도', '중등도'],
+                    yticklabels=['정상', '경도', '중등도'])
+        plt.title(f"Balanced Accuracy: {macro_acc*100:.2f}%, Accuracy: {micro_acc*100:.2f}%")
+        plt.ylabel("True Label")
+        plt.xlabel("Predicted Label")
+        plt.tight_layout()
+        plt.show()
+
+        self.test_step_outputs.clear()
+
+    def configure_optimizers(self):
+        return torch.optim.Adam(self.parameters(), lr=self.lr)
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser()
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--batch_size", type=int, default=8)
+    parser.add_argument('--max_epochs', type=int, default=50)
+    parser.add_argument('--n_gpu', type=int, default=1)
+    parser.add_argument('--n_classes', type=int, default=3)
+
+    # 문단읽기 태스크용 파라미터 (common.py에서 불러옴)
+    parser.add_argument('--is_train', action='store_true', default=False)
+
+    args = parser.parse_args()
+
+    model = ParagraphWhisperModel(args=args)
+
+    # checkpoints 디렉토리가 없으면 생성
+    os.makedirs("checkpoints", exist_ok=True)
+
+    checkpoint_callback = ModelCheckpoint(
+        dirpath="checkpoints/",
+        filename="paragraph_whisper_{epoch:02d}_{val/macro_accuracy:.4f}",
+        save_top_k=5,
+        monitor="val/macro_accuracy",
+        mode="max",
+    )
+
+    trainer = pl.Trainer(
+        max_epochs=args.max_epochs,
+        accelerator="gpu",
+        devices=args.n_gpu,
+        callbacks=[checkpoint_callback],
+        precision="16-mixed"
+    )
+
+    if args.is_train:
+        trainer.fit(model)
+        trainer.test(model)
+    else:
+        trainer.test(model)

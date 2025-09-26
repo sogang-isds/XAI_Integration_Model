@@ -5,6 +5,7 @@ from torch.utils.data import Dataset, DataLoader
 import pandas as pd
 import os
 import glob
+import json
 
 def prepare_data(wav, pad_size = 15):
     """
@@ -66,4 +67,61 @@ class DDKDataset(Dataset):
         audio4 = prepare_data(task_005_path)
 
         return audio1, audio2, audio3, audio4, label
-    
+
+
+class ParagraphDataset(Dataset):
+    def __init__(self, json_path, metadata_path, base_audio_path):
+        """
+        문단읽기 태스크(006)용 데이터셋
+        json_path: 분할된 세그먼트 JSON 파일 경로
+        metadata_path: 화자 메타데이터 JSON 파일 경로
+        base_audio_path: 오디오 파일 베이스 경로
+        """
+        # 세그먼트 데이터 로드
+        with open(json_path, 'r', encoding='utf-8') as f:
+            self.segment_data = json.load(f)
+
+        # 메타데이터 로드
+        with open(metadata_path, 'r', encoding='utf-8') as f:
+            self.metadata = json.load(f)
+
+        self.base_audio_path = base_audio_path
+
+        # 모든 세그먼트 정보를 리스트로 변환
+        self.samples = []
+        for speaker_id, segments in self.segment_data['speaker'].items():
+            if speaker_id in self.metadata:
+                severity = self.metadata[speaker_id]['severity']
+                for segment in segments:
+                    self.samples.append({
+                        'speaker_id': speaker_id,
+                        'segment': segment,
+                        'severity': severity
+                    })
+
+        print(f"Loaded {len(self.samples)} segments from {len(self.segment_data['speaker'])} speakers")
+
+        # 심각도 분포 출력
+        severity_counts = {}
+        for sample in self.samples:
+            severity = sample['severity']
+            severity_counts[severity] = severity_counts.get(severity, 0) + 1
+        print(f"Severity distribution: {severity_counts}")
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        sample = self.samples[idx]
+        segment = sample['segment']
+
+        # 오디오 파일 경로 구성
+        audio_path = os.path.join(self.base_audio_path, segment['wav_file'])
+
+        # 오디오 로드 및 전처리
+        audio = prepare_data(audio_path, pad_size=15)
+
+        # 라벨
+        label = torch.tensor(sample['severity'], dtype=torch.long)
+
+        return audio, label
