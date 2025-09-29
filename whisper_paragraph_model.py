@@ -144,6 +144,12 @@ class ParagraphWhisperModel(pl.LightningModule):
             test_json = os.path.join(segments_base, "test_006_segments_complete.json")
             self.test_dataset = ParagraphDataset(test_json, metadata_path, segments_base)
 
+            # 테스트 전용 실행에서도 class_weights 초기화 (체크포인트 로딩을 위해)
+            if not hasattr(self, 'class_weights'):
+                # 더미 클래스 가중치 (체크포인트에서 실제 값이 로딩됨)
+                self.register_buffer('class_weights', torch.ones(self.n_classes, dtype=torch.float32))
+                self.loss_fn = nn.CrossEntropyLoss(weight=self.class_weights, reduction='mean')
+
     def train_dataloader(self):
         return DataLoader(self.train_dataset, batch_size=self.batch_size, num_workers=4, shuffle=True, pin_memory=True)
 
@@ -235,16 +241,76 @@ class ParagraphWhisperModel(pl.LightningModule):
         print(f"Test Micro Accuracy: {micro_acc:.4f}")
         print(f"Test F1 Score: {f1_score(true_y, pred_y, average='macro'):.4f}")
 
-        # Confusion Matrix 출력
+        # Confusion Matrix 출력 (텍스트)
         cf = confusion_matrix(true_y, pred_y)
+        print("\n--- Confusion Matrix ---")
+        print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
+        print("Rows: True Label, Columns: Predicted Label")
+        print(cf)
+
+        # 클래스별 정확도
+        class_accuracies = cf.diagonal() / cf.sum(axis=1)
+        class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+        print(f"\n--- 클래스별 정확도 ---")
+        for i, (name, acc) in enumerate(zip(class_names, class_accuracies)):
+            print(f"{name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
+
+        # Confusion Matrix 시각화
         _, ax = plt.subplots(figsize=(8, 6))
         sns.heatmap(cf, annot=True, fmt='d', cmap='Blues', ax=ax,
-                    xticklabels=['Normal', 'Mild', 'Moderate'],
-                    yticklabels=['Normal', 'Mild', 'Moderate'])
+                    xticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'],
+                    yticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'])
         plt.title(f"Balanced Accuracy: {macro_acc*100:.2f}%, Accuracy: {micro_acc*100:.2f}%")
         plt.ylabel("True Label")
         plt.xlabel("Predicted Label")
         plt.tight_layout()
+
+        # 파일로 저장하고 출력
+        import os
+
+        # 태스크와 체크포인트 정보 추출
+        task_name = "paragraph"  # 문단읽기 태스크 (006)
+
+        # 체크포인트 경로에서 에포크와 성능 정보 추출
+        ckpt_info = "unknown"
+        if hasattr(self, 'trainer') and hasattr(self.trainer, 'ckpt_path') and self.trainer.ckpt_path:
+            ckpt_path = self.trainer.ckpt_path
+        elif 'ckpt_path' in self.hparams and self.hparams.ckpt_path:
+            ckpt_path = self.hparams.ckpt_path
+        else:
+            # args에서 체크포인트 경로 가져오기
+            import sys
+            for i, arg in enumerate(sys.argv):
+                if arg == '--ckpt_path' and i + 1 < len(sys.argv):
+                    ckpt_path = sys.argv[i + 1]
+                    break
+            else:
+                ckpt_path = None
+
+        if ckpt_path:
+            # 체크포인트 파일명에서 정보 추출: "paragraph_whisper_epoch=XX_val/macro_accuracy=Y.YYYY.ckpt"
+            import re
+            epoch_match = re.search(r'epoch=(\d+)', ckpt_path)
+            acc_match = re.search(r'macro_accuracy=([0-9.]+)', ckpt_path)
+
+            if epoch_match and acc_match:
+                epoch = epoch_match.group(1)
+                accuracy = acc_match.group(1)
+                ckpt_info = f"epoch{epoch}_acc{accuracy}"
+            else:
+                # 대체 방법: 파일명에서 직접 추출
+                ckpt_filename = os.path.basename(ckpt_path)
+                ckpt_info = ckpt_filename.replace('.ckpt', '').replace('=', '').replace('/', '_').replace('.', '')
+
+        # 폴더 생성 및 파일명 구성
+        save_dir = f"test_cm/{task_name}"
+        os.makedirs(save_dir, exist_ok=True)
+
+        filename = f"test_confusion_matrix_{ckpt_info}.png"
+        save_path = os.path.join(save_dir, filename)
+
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"\n--- Confusion Matrix 저장됨: {save_path} ---")
         plt.show()
 
         self.test_step_outputs.clear()
@@ -263,6 +329,7 @@ if __name__ == "__main__":
 
     # 문단읽기 태스크용 파라미터 (common.py에서 불러옴)
     parser.add_argument('--is_train', action='store_true', default=False)
+    parser.add_argument('--ckpt_path', type=str, default=None, help='Path to checkpoint file for testing')
 
     args = parser.parse_args()
 
@@ -317,4 +384,9 @@ if __name__ == "__main__":
         trainer.fit(model)
         trainer.test(model)
     else:
-        trainer.test(model)
+        # 테스트 모드에서 체크포인트 경로가 지정된 경우 해당 체크포인트로 테스트
+        if args.ckpt_path:
+            trainer.test(model, ckpt_path=args.ckpt_path)
+        else:
+            print("Warning: No checkpoint path provided for testing. Using untrained model.")
+            trainer.test(model)
