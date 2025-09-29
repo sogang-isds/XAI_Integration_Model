@@ -4,6 +4,7 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint
+from pytorch_lightning.strategies import DDPStrategy
 from transformers import WhisperModel, WhisperFeatureExtractor
 import torchmetrics
 from torchmetrics.classification import MulticlassAccuracy
@@ -25,7 +26,8 @@ class WhisperPostProcessLayer(nn.Module):
         super(WhisperPostProcessLayer, self).__init__()
 
         self.linear = nn.Linear(input_dim, output_dim)
-        self.batch_norm = nn.BatchNorm1d(output_dim)
+        # LayerNorm이 BatchNorm보다 멀티 GPU 환경에서 안정적
+        self.layer_norm = nn.LayerNorm(output_dim)
         self.relu = nn.ReLU()
         self.dropout = nn.Dropout(dropout_rate)
 
@@ -39,10 +41,8 @@ class WhisperPostProcessLayer(nn.Module):
         # Linear projection: B, T, D -> B, T, output_dim
         x = self.linear(whisper_features)
 
-        # BatchNorm (need to transpose for BatchNorm1d)
-        x = x.transpose(1, 2)  # B, T, output_dim -> B, output_dim, T
-        x = self.batch_norm(x)  # B, output_dim, T
-        x = x.transpose(1, 2)  # B, output_dim, T -> B, T, output_dim
+        # LayerNorm (더 안정적이고 DDP에 적합)
+        x = self.layer_norm(x)  # B, T, output_dim
 
         # Activation and dropout
         x = self.relu(x)  # B, T, output_dim
@@ -66,18 +66,25 @@ class ParagraphWhisperModel(pl.LightningModule):
 
         # Whisper 모델 및 전처리기 설정
         self.whisper_model = WhisperModel.from_pretrained("openai/whisper-small")
+
+        # Whisper encoder만 사용하므로 decoder 파라미터는 비활성화
+        for param in self.whisper_model.decoder.parameters():
+            param.requires_grad = False
+
         # Whisper encoder만 train 모드로 설정 (fine-tuning을 위해)
         self.whisper_model.encoder.train()
+        self.whisper_model.decoder.eval()
+
         self.feature_extractor = WhisperFeatureExtractor.from_pretrained("openai/whisper-small")
         whisper_hidden_size = self.whisper_model.config.d_model
 
         # 단일 오디오 입력용 후처리 레이어
         self.post_whisper_layer = WhisperPostProcessLayer(input_dim=whisper_hidden_size, output_dim=256, dropout_rate=0.3)
 
-        # 분류기
+        # 분류기 (LayerNorm 사용으로 DDP 호환성 향상)
         self.classifier = nn.Sequential(
             nn.Linear(256, 128),
-            nn.BatchNorm1d(128),
+            nn.LayerNorm(128),
             nn.ReLU(),
             nn.Dropout(p=0.3),
             nn.Linear(128, self.n_classes)
@@ -123,9 +130,14 @@ class ParagraphWhisperModel(pl.LightningModule):
                 classes=np.unique(train_labels),
                 y=train_labels
             ), dtype=torch.float32)
-            self.register_buffer('class_weights', class_weights_val)
-            self.loss_fn = nn.CrossEntropyLoss(weight=class_weights_val, reduction='mean')
-            print(f"Class weights: {class_weights_val}")
+
+            # DDP 환경에서 안전하게 클래스 가중치 등록
+            if not hasattr(self, 'class_weights'):
+                self.register_buffer('class_weights', class_weights_val)
+
+            # 손실 함수를 클래스 가중치와 함께 초기화
+            self.loss_fn = nn.CrossEntropyLoss(weight=self.class_weights, reduction='mean')
+            print(f"Class weights: {self.class_weights}")
 
         if stage == "test" or stage is None:
             # 테스트용 데이터셋
@@ -142,7 +154,27 @@ class ParagraphWhisperModel(pl.LightningModule):
         return DataLoader(self.test_dataset, batch_size=1, num_workers=4, shuffle=False, pin_memory=True)
 
     def forward(self, audio_input):
-        input_features = self.feature_extractor(audio_input.squeeze(1).tolist(), return_tensors="pt", sampling_rate=16000).input_features.to(self.device)
+        # DDP 환경에서 안전한 처리를 위해 CPU에서 전처리 후 GPU로 이동
+        batch_size = audio_input.size(0)
+
+        # 배치별로 처리하여 메모리 효율성 향상
+        audio_list = []
+        for i in range(batch_size):
+            audio_sample = audio_input[i].squeeze().cpu().numpy()
+            audio_list.append(audio_sample)
+
+        # Feature extraction (Whisper는 30초 고정 길이를 기대함)
+        inputs = self.feature_extractor(
+            audio_list,
+            return_tensors="pt",
+            sampling_rate=16000,
+            padding="max_length",  # 30초까지 패딩
+            max_length=30 * 16000,  # 30초 * 16kHz
+            truncation=True
+        )
+        input_features = inputs.input_features.to(self.device)
+
+        # Whisper encoder
         whisper_output = self.whisper_model.encoder(input_features).last_hidden_state
         features = self.post_whisper_layer(whisper_output)
         out = self.classifier(features)
@@ -163,22 +195,22 @@ class ParagraphWhisperModel(pl.LightningModule):
         return loss
 
     def on_train_epoch_end(self):
-        self.log_dict(self.train_metrics.compute(), on_step=False, on_epoch=True)
+        self.log_dict(self.train_metrics.compute(), on_step=False, on_epoch=True, sync_dist=True)
 
     def validation_step(self, batch, batch_idx):
         loss, y, preds = self._shared_step(batch)
-        self.log("val/loss", loss, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("val/loss", loss, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
         self.val_metrics.update(preds, y)
         self.validation_step_outputs.append({"y": y, "preds": preds})
         return {"val_loss": loss, "y": y, "preds": preds}
 
     def on_validation_epoch_end(self):
-        self.log_dict(self.val_metrics.compute(), on_step=False, on_epoch=True, prog_bar=True)
+        self.log_dict(self.val_metrics.compute(), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
 
         all_y = torch.cat([x["y"] for x in self.validation_step_outputs])
         all_preds = torch.cat([x["preds"] for x in self.validation_step_outputs])
-        self.log("val/macro_acc", self.macro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True)
-        self.log("val/micro_acc", self.micro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True)
+        self.log("val/macro_acc", self.macro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        self.log("val/micro_acc", self.micro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
         self.validation_step_outputs.clear()
 
     def test_step(self, batch, batch_idx):
@@ -188,7 +220,7 @@ class ParagraphWhisperModel(pl.LightningModule):
         return {"test_loss": loss, "y": y, "preds": preds}
 
     def on_test_epoch_end(self):
-        self.log_dict(self.test_metrics.compute(), on_step=False, on_epoch=True)
+        self.log_dict(self.test_metrics.compute(), on_step=False, on_epoch=True, sync_dist=True)
 
         all_y = torch.cat([x["y"] for x in self.test_step_outputs])
         all_preds = torch.cat([x["preds"] for x in self.test_step_outputs])
@@ -251,6 +283,17 @@ if __name__ == "__main__":
     import torch
     torch.set_float32_matmul_precision('medium')
 
+    # DDP 전략 설정 (최적화된 설정)
+    if args.n_gpu > 1:
+        ddp_strategy = DDPStrategy(
+            find_unused_parameters=False,  # 모든 파라미터가 사용되므로 False로 성능 최적화
+            static_graph=True  # 그래프 구조가 고정적이므로 True로 성능 최적화
+        )
+        sync_batchnorm = True
+    else:
+        ddp_strategy = "auto"
+        sync_batchnorm = False
+
     trainer = pl.Trainer(
         max_epochs=args.max_epochs,
         accelerator="gpu",
@@ -258,7 +301,16 @@ if __name__ == "__main__":
         callbacks=[checkpoint_callback],
         precision="16-mixed",
         enable_progress_bar=True,
-        enable_model_summary=True
+        enable_model_summary=True,
+        # DDP 관련 설정 (unused parameters 허용)
+        strategy=ddp_strategy,
+        sync_batchnorm=sync_batchnorm,
+        # 멀티 GPU 환경에서 안정성을 위한 설정
+        gradient_clip_val=1.0,
+        accumulate_grad_batches=1,
+        # 로깅 설정
+        log_every_n_steps=10,
+        enable_checkpointing=True
     )
 
     if args.is_train:
