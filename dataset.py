@@ -6,19 +6,29 @@ import pandas as pd
 import os
 import glob
 import json
+import warnings
+
 
 def prepare_data(wav, pad_size = 15):
     """
     First time setup of the dataset
     """
+    # 기존 API 사용시 경고 무시하고 안정적인 로딩
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        y, sr = torchaudio.load(wav, format=None)
 
-    y, sr = torchaudio.load(wav)  # type:ignore
-    
+    # 샘플링 레이트 변환
     if sr != 16000:
         y = torchaudio.functional.resample(y, orig_freq=sr, new_freq=16000)
-    
-    y = y.mean(0)
-    
+
+    # 채널 평균 (스테레오 -> 모노)
+    if y.dim() > 1 and y.size(0) > 1:
+        y = y.mean(0)
+    elif y.dim() > 1: # 이미 모노인 경우
+        y = y.squeeze(0)
+
+    # 패딩
     y = my_padding(y, 16000*pad_size)
 
     return y

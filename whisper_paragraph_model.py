@@ -57,6 +57,7 @@ class WhisperPostProcessLayer(nn.Module):
 class ParagraphWhisperModel(pl.LightningModule):
     def __init__(self, args=None):
         super().__init__()
+
         self.save_hyperparameters(args)
 
         self.n_classes = self.hparams.n_classes
@@ -65,6 +66,8 @@ class ParagraphWhisperModel(pl.LightningModule):
 
         # Whisper 모델 및 전처리기 설정
         self.whisper_model = WhisperModel.from_pretrained("openai/whisper-small")
+        # Whisper encoder만 train 모드로 설정 (fine-tuning을 위해)
+        self.whisper_model.encoder.train()
         self.feature_extractor = WhisperFeatureExtractor.from_pretrained("openai/whisper-small")
         whisper_hidden_size = self.whisper_model.config.d_model
 
@@ -104,25 +107,30 @@ class ParagraphWhisperModel(pl.LightningModule):
         segments_base = os.path.join(AUDIO_DATA_HOME, "split/006_segments")
         metadata_path = os.path.join(AUDIO_DATA_HOME, "split/speaker_metadata_v1.9.2.json")
 
-        train_json = os.path.join(segments_base, "train_006_segments_complete.json")
-        valid_json = os.path.join(segments_base, "valid_006_segments_complete.json")
-        test_json = os.path.join(segments_base, "test_006_segments_complete.json")
+        # stage에 따라 필요한 데이터셋만 로드
+        if stage == "fit" or stage is None:
+            # 훈련 및 검증용 데이터셋
+            train_json = os.path.join(segments_base, "train_006_segments_complete.json")
+            valid_json = os.path.join(segments_base, "valid_006_segments_complete.json")
 
-        self.train_dataset = ParagraphDataset(train_json, metadata_path, segments_base)
-        self.valid_dataset = ParagraphDataset(valid_json, metadata_path, segments_base)
-        self.test_dataset = ParagraphDataset(test_json, metadata_path, segments_base)
+            self.train_dataset = ParagraphDataset(train_json, metadata_path, segments_base)
+            self.valid_dataset = ParagraphDataset(valid_json, metadata_path, segments_base)
 
-        # Class weight 계산
-        train_labels = [sample['severity'] for sample in self.train_dataset.samples]
-        class_weights_val = torch.tensor(compute_class_weight(
-            class_weight='balanced',
-            classes=np.unique(train_labels),
-            y=train_labels
-        ), dtype=torch.float32)
-        self.register_buffer('class_weights', class_weights_val)
-        self.loss_fn = nn.CrossEntropyLoss(weight=class_weights_val, reduction='mean')
+            # Class weight 계산 (훈련시에만 필요)
+            train_labels = [sample['severity'] for sample in self.train_dataset.samples]
+            class_weights_val = torch.tensor(compute_class_weight(
+                class_weight='balanced',
+                classes=np.unique(train_labels),
+                y=train_labels
+            ), dtype=torch.float32)
+            self.register_buffer('class_weights', class_weights_val)
+            self.loss_fn = nn.CrossEntropyLoss(weight=class_weights_val, reduction='mean')
+            print(f"Class weights: {class_weights_val}")
 
-        print(f"Class weights: {class_weights_val}")
+        if stage == "test" or stage is None:
+            # 테스트용 데이터셋
+            test_json = os.path.join(segments_base, "test_006_segments_complete.json")
+            self.test_dataset = ParagraphDataset(test_json, metadata_path, segments_base)
 
     def train_dataloader(self):
         return DataLoader(self.train_dataset, batch_size=self.batch_size, num_workers=4, shuffle=True, pin_memory=True)
@@ -197,10 +205,10 @@ class ParagraphWhisperModel(pl.LightningModule):
 
         # Confusion Matrix 출력
         cf = confusion_matrix(true_y, pred_y)
-        fig, ax = plt.subplots(figsize=(8, 6))
+        _, ax = plt.subplots(figsize=(8, 6))
         sns.heatmap(cf, annot=True, fmt='d', cmap='Blues', ax=ax,
-                    xticklabels=['정상', '경도', '중등도'],
-                    yticklabels=['정상', '경도', '중등도'])
+                    xticklabels=['Normal', 'Mild', 'Moderate'],
+                    yticklabels=['Normal', 'Mild', 'Moderate'])
         plt.title(f"Balanced Accuracy: {macro_acc*100:.2f}%, Accuracy: {micro_acc*100:.2f}%")
         plt.ylabel("True Label")
         plt.xlabel("Predicted Label")
@@ -239,12 +247,18 @@ if __name__ == "__main__":
         mode="max",
     )
 
+    # PyTorch 성능 최적화 설정 (Tensor Cores 활용)
+    import torch
+    torch.set_float32_matmul_precision('medium')
+
     trainer = pl.Trainer(
         max_epochs=args.max_epochs,
         accelerator="gpu",
         devices=args.n_gpu,
         callbacks=[checkpoint_callback],
-        precision="16-mixed"
+        precision="16-mixed",
+        enable_progress_bar=True,
+        enable_model_summary=True
     )
 
     if args.is_train:
