@@ -173,7 +173,7 @@ class DDKFusionDataset(Dataset):
         # [4, T] 형태로 반환
         combined_audio = torch.stack(audios, dim=0)
 
-        return combined_audio, label
+        return combined_audio, label, sample['speaker_id']
 
 
 class DDKSingleFileDataset(Dataset):
