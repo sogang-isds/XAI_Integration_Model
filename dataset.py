@@ -262,6 +262,92 @@ class DDKSingleFileDataset(Dataset):
         return audio, label
 
 
+class MPTSingleFileDataset(Dataset):
+    def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['001', '007', '008']):
+        """
+        MPT 태스크(001, 007, 008) 단일 파일용 데이터셋
+        json_path: complete_files JSON 파일 경로 (train/valid/test_complete_files_v1.9.2.json)
+        metadata_path: 화자 메타데이터 JSON 파일 경로
+        base_audio_path: 오디오 파일 베이스 경로
+        task_codes: 사용할 태스크 코드 리스트
+        """
+        # complete_files 데이터 로드
+        with open(json_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+
+        # 메타데이터 로드
+        with open(metadata_path, 'r', encoding='utf-8') as f:
+            self.metadata = json.load(f)
+
+        self.base_audio_path = base_audio_path
+        self.task_codes = task_codes
+
+        # 3개 MPT 태스크의 모든 파일을 수집
+        self.samples = []
+        for task_code in task_codes:
+            task_key = f"task_{task_code}"
+            if task_key in data['by_task']:
+                for file_info in data['by_task'][task_key]['files']:
+                    self.samples.append({
+                        'speaker_id': file_info['speaker_id'],
+                        'task_code': task_code,
+                        'wav': file_info['wav'],
+                        'severity': file_info['severity']
+                    })
+
+        # DDP 환경에서는 rank 0에서만 출력
+        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
+            # 데이터셋 종류 확인
+            dataset_type = "Unknown"
+            if "train" in json_path:
+                dataset_type = "Training"
+            elif "valid" in json_path:
+                dataset_type = "Validation"
+            elif "test" in json_path:
+                dataset_type = "Test"
+
+            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} files from MPT tasks (001, 007, 008)")
+
+            # 태스크별 분포 출력
+            task_counts = {}
+            for sample in self.samples:
+                task_code = sample['task_code']
+                task_counts[task_code] = task_counts.get(task_code, 0) + 1
+
+            print(f"[{dataset_type} Dataset] Task distribution:")
+            for task_code, count in sorted(task_counts.items()):
+                print(f"  Task {task_code}: {count} files")
+
+            # 심각도 분포 출력
+            severity_counts = {}
+            for sample in self.samples:
+                severity = sample['severity']
+                severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
+            print(f"[{dataset_type} Dataset] Severity distribution:")
+            for severity_code, count in sorted(severity_counts.items()):
+                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
+                print(f"  {severity_code}({severity_name}): {count} files")
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        sample = self.samples[idx]
+
+        # 오디오 파일 경로 구성
+        audio_path = os.path.join(self.base_audio_path, sample['wav'])
+
+        # 오디오 로드 및 전처리
+        audio = prepare_data(audio_path, pad_size=15)
+
+        # 라벨
+        label = torch.tensor(sample['severity'], dtype=torch.long)
+
+        return audio, label
+
+
 class ParagraphDataset(Dataset):
     def __init__(self, json_path, metadata_path, base_audio_path):
         """
