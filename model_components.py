@@ -1,0 +1,266 @@
+"""
+공통 모델 컴포넌트
+다양한 태스크에서 재사용 가능한 모델 레이어 및 컴포넌트들을 모아놓은 모듈
+"""
+
+import torch
+import torch.nn as nn
+import pytorch_lightning as pl
+import torchmetrics
+from torchmetrics.classification import MulticlassAccuracy
+from torch.nn.utils.rnn import pad_sequence
+from transformers import WhisperModel, WhisperFeatureExtractor
+from sklearn.utils.class_weight import compute_class_weight
+import numpy as np
+from training_utils import is_rank_zero, save_test_results
+
+
+class WhisperPostProcessLayer(nn.Module):
+    """Whisper 출력을 후처리하는 레이어"""
+
+    def __init__(self, input_dim, output_dim=128, dropout_rate=0.3):
+        super(WhisperPostProcessLayer, self).__init__()
+
+        self.linear = nn.Linear(input_dim, output_dim)
+        # LayerNorm이 BatchNorm보다 멀티 GPU 환경에서 안정적
+        self.layer_norm = nn.LayerNorm(output_dim)
+        self.relu = nn.ReLU()
+        self.dropout = nn.Dropout(dropout_rate)
+
+    def forward(self, whisper_features):
+        """
+        Args:
+            whisper_features: Whisper encoder output, shape (B, T, D)
+        Returns:
+            pooled_features: Global mean pooled features, shape (B, output_dim)
+        """
+        # Linear projection: B, T, D -> B, T, output_dim
+        x = self.linear(whisper_features)
+
+        # LayerNorm (더 안정적이고 DDP에 적합)
+        x = self.layer_norm(x)  # B, T, output_dim
+
+        # Activation and dropout
+        x = self.relu(x)  # B, T, output_dim
+        x = self.dropout(x)  # B, T, output_dim
+
+        # Global mean pooling
+        pooled = torch.mean(x, dim=1)  # B, T, output_dim -> B, output_dim
+
+        return pooled
+
+
+class BaseWhisperModel(pl.LightningModule):
+    """
+    Whisper 기반 모델의 기본 클래스
+    다양한 태스크에서 상속받아 사용할 수 있도록 공통 기능 구현
+    """
+
+    def __init__(self, args=None):
+        super().__init__()
+
+        self.save_hyperparameters(args)
+
+        self.n_classes = self.hparams.n_classes
+        self.lr = self.hparams.lr
+        self.batch_size = self.hparams.batch_size
+
+        # Whisper 모델 및 전처리기 설정
+        self.whisper_model = WhisperModel.from_pretrained("openai/whisper-small")
+
+        # Whisper encoder만 사용하므로 decoder 파라미터는 비활성화
+        for param in self.whisper_model.decoder.parameters():
+            param.requires_grad = False
+
+        # Whisper encoder만 train 모드로 설정 (fine-tuning을 위해)
+        self.whisper_model.encoder.train()
+        self.whisper_model.decoder.eval()
+
+        self.feature_extractor = WhisperFeatureExtractor.from_pretrained("openai/whisper-small")
+        whisper_hidden_size = self.whisper_model.config.d_model
+
+        # 단일 오디오 입력용 후처리 레이어
+        self.post_whisper_layer = WhisperPostProcessLayer(
+            input_dim=whisper_hidden_size,
+            output_dim=256,
+            dropout_rate=0.3
+        )
+
+        # 분류기 (LayerNorm 사용으로 DDP 호환성 향상)
+        self.classifier = nn.Sequential(
+            nn.Linear(256, 128),
+            nn.LayerNorm(128),
+            nn.ReLU(),
+            nn.Dropout(p=0.3),
+            nn.Linear(128, self.n_classes)
+        )
+
+        # 손실 함수 설정 (class weight는 setup에서 계산)
+        self.loss_fn = nn.CrossEntropyLoss()
+
+        # TorchMetrics 설정
+        metrics = torchmetrics.MetricCollection({
+            'accuracy': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='micro'),
+            'macro_accuracy': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='macro'),
+            'macro_f1': torchmetrics.F1Score(task="multiclass", num_classes=self.n_classes, average='macro'),
+            'micro_f1': torchmetrics.F1Score(task="multiclass", num_classes=self.n_classes, average='micro')
+        })
+        self.train_metrics = metrics.clone(prefix='train/')
+        self.val_metrics = metrics.clone(prefix='val/')
+        self.test_metrics = metrics.clone(prefix='test/')
+        self.macro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='macro')
+        self.micro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='micro')
+
+        self.validation_step_outputs = []
+        self.test_step_outputs = []
+
+    def setup_class_weights(self, train_labels):
+        """클래스 가중치 설정 - 서브클래스에서 호출"""
+        class_weights_val = torch.tensor(compute_class_weight(
+            class_weight='balanced',
+            classes=np.unique(train_labels),
+            y=train_labels
+        ), dtype=torch.float32)
+
+        # DDP 환경에서 안전하게 클래스 가중치 등록
+        if not hasattr(self, 'class_weights'):
+            self.register_buffer('class_weights', class_weights_val)
+
+        # 손실 함수를 클래스 가중치와 함께 초기화
+        self.loss_fn = nn.CrossEntropyLoss(weight=self.class_weights, reduction='mean')
+        if is_rank_zero():
+            print(f"Class weights: {self.class_weights}")
+
+    def forward(self, audio_input):
+        # DDP 환경에서 안전한 처리를 위해 CPU에서 전처리 후 GPU로 이동
+        batch_size = audio_input.size(0)
+
+        # 배치별로 처리하여 메모리 효율성 향상
+        audio_list = []
+        for i in range(batch_size):
+            audio_sample = audio_input[i].squeeze().cpu().numpy()
+            audio_list.append(audio_sample)
+
+        # Feature extraction (Whisper는 30초 고정 길이를 기대함)
+        inputs = self.feature_extractor(
+            audio_list,
+            return_tensors="pt",
+            sampling_rate=16000,
+            padding="max_length",  # 30초까지 패딩
+            max_length=30 * 16000,  # 30초 * 16kHz
+            truncation=True
+        )
+        input_features = inputs.input_features.to(self.device)
+
+        # Whisper encoder
+        whisper_output = self.whisper_model.encoder(input_features).last_hidden_state
+        features = self.post_whisper_layer(whisper_output)
+        out = self.classifier(features)
+        return out
+
+    def _shared_step(self, batch):
+        audio, y = batch
+        audio = pad_sequence(audio, batch_first=True, padding_value=0)
+        logits = self(audio)
+        loss = self.loss_fn(logits, y)
+        preds = torch.argmax(logits, dim=-1)
+        return loss, y, preds
+
+    def training_step(self, batch, batch_idx):
+        loss, y, preds = self._shared_step(batch)
+        self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True)
+        self.train_metrics.update(preds, y)
+        return loss
+
+    def on_train_epoch_end(self):
+        self.log_dict(self.train_metrics.compute(), on_step=False, on_epoch=True, sync_dist=True)
+
+    def validation_step(self, batch, batch_idx):
+        loss, y, preds = self._shared_step(batch)
+        self.log("val/loss", loss, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        self.val_metrics.update(preds, y)
+        self.validation_step_outputs.append({"y": y, "preds": preds})
+        return {"val_loss": loss, "y": y, "preds": preds}
+
+    def on_validation_epoch_end(self):
+        self.log_dict(self.val_metrics.compute(), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+
+        all_y = torch.cat([x["y"] for x in self.validation_step_outputs])
+        all_preds = torch.cat([x["preds"] for x in self.validation_step_outputs])
+        self.log("val/macro_acc", self.macro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        self.log("val/micro_acc", self.micro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        self.validation_step_outputs.clear()
+
+    def test_step(self, batch, batch_idx):
+        loss, y, preds = self._shared_step(batch)
+        self.test_metrics.update(preds, y)
+
+        # 파일명 정보 가져오기 - 서브클래스에서 구현
+        wav_file = self.get_wav_file_from_batch(batch_idx)
+
+        self.test_step_outputs.append({"y": y, "preds": preds, "wav_file": wav_file})
+        return {"test_loss": loss, "y": y, "preds": preds}
+
+    def get_wav_file_from_batch(self, batch_idx):
+        """
+        배치 인덱스에서 WAV 파일명을 가져오는 메서드
+        서브클래스에서 구현해야 함
+        """
+        raise NotImplementedError("서브클래스에서 구현해야 합니다")
+
+    def on_test_epoch_end(self):
+        self.log_dict(self.test_metrics.compute(), on_step=False, on_epoch=True, sync_dist=True)
+
+        all_y = torch.cat([x["y"] for x in self.test_step_outputs])
+        all_preds = torch.cat([x["preds"] for x in self.test_step_outputs])
+        all_wav_files = [x["wav_file"] for x in self.test_step_outputs]
+
+        true_y = all_y.detach().cpu().numpy()
+        pred_y = all_preds.detach().cpu().numpy()
+
+        macro_acc = self.macro_avg_metric(all_preds, all_y)
+        micro_acc = self.micro_avg_metric(all_preds, all_y)
+
+        # DDP 환경에서는 rank 0에서만 모든 출력, 시각화, 저장 실행
+        if not is_rank_zero():
+            # rank 0이 아닌 경우 종료
+            self.test_step_outputs.clear()
+            return
+
+        # 체크포인트 경로 추출
+        ckpt_path = self.get_checkpoint_path()
+
+        # 결과 저장
+        save_test_results(
+            true_y=true_y,
+            pred_y=pred_y,
+            all_wav_files=all_wav_files,
+            macro_acc=macro_acc,
+            micro_acc=micro_acc,
+            task_code=getattr(self.hparams, 'task_code', '006'),
+            is_multi_task=getattr(self.hparams, 'is_multi_task', False),
+            model_architecture=getattr(self.hparams, 'model_architecture', 'whisper'),
+            experiment_id=getattr(self.hparams, 'experiment_id', 'unknown_exp'),
+            ckpt_path=ckpt_path
+        )
+
+        self.test_step_outputs.clear()
+
+    def get_checkpoint_path(self):
+        """체크포인트 경로를 가져오는 메서드"""
+        ckpt_path = None
+        if hasattr(self, 'trainer') and hasattr(self.trainer, 'ckpt_path') and self.trainer.ckpt_path:
+            ckpt_path = self.trainer.ckpt_path
+        elif hasattr(self.hparams, 'ckpt_path') and self.hparams.ckpt_path:
+            ckpt_path = self.hparams.ckpt_path
+        else:
+            # args에서 체크포인트 경로 가져오기
+            import sys
+            for i, arg in enumerate(sys.argv):
+                if arg == '--ckpt_path' and i + 1 < len(sys.argv):
+                    ckpt_path = sys.argv[i + 1]
+                    break
+        return ckpt_path
+
+    def configure_optimizers(self):
+        return torch.optim.Adam(self.parameters(), lr=self.lr)

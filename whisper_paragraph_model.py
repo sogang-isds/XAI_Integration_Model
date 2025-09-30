@@ -1,114 +1,24 @@
 import torch
-import torch.nn as nn
-from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader
 import pytorch_lightning as pl
-from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.strategies import DDPStrategy
-from transformers import WhisperModel, WhisperFeatureExtractor
-import torchmetrics
-from torchmetrics.classification import MulticlassAccuracy
-
-from argparse import ArgumentParser
-from sklearn.metrics import confusion_matrix, f1_score
-from sklearn.utils.class_weight import compute_class_weight
-import matplotlib.pyplot as plt
-import numpy as np
-import seaborn as sns
-import pandas as pd
-
-from dataset import ParagraphDataset
-from common import AUDIO_DATA_HOME
 import os
 
-
-class WhisperPostProcessLayer(nn.Module):
-    def __init__(self, input_dim, output_dim=128, dropout_rate=0.3):
-        super(WhisperPostProcessLayer, self).__init__()
-
-        self.linear = nn.Linear(input_dim, output_dim)
-        # LayerNorm이 BatchNorm보다 멀티 GPU 환경에서 안정적
-        self.layer_norm = nn.LayerNorm(output_dim)
-        self.relu = nn.ReLU()
-        self.dropout = nn.Dropout(dropout_rate)
-
-    def forward(self, whisper_features):
-        """
-        Args:
-            whisper_features: Whisper encoder output, shape (B, T, D)
-        Returns:
-            pooled_features: Global mean pooled features, shape (B, output_dim)
-        """
-        # Linear projection: B, T, D -> B, T, output_dim
-        x = self.linear(whisper_features)
-
-        # LayerNorm (더 안정적이고 DDP에 적합)
-        x = self.layer_norm(x)  # B, T, output_dim
-
-        # Activation and dropout
-        x = self.relu(x)  # B, T, output_dim
-        x = self.dropout(x)  # B, T, output_dim
-
-        # Global mean pooling
-        pooled = torch.mean(x, dim=1)  # B, T, output_dim -> B, output_dim
-
-        return pooled
+from argparse import ArgumentParser
+from dataset import ParagraphDataset
+from common import AUDIO_DATA_HOME
+from training_utils import (
+    is_rank_zero, create_checkpoint_directory, find_checkpoints_in_directory,
+    test_all_checkpoints, DetailedModelCheckpoint
+)
+from model_components import BaseWhisperModel
 
 
-class ParagraphWhisperModel(pl.LightningModule):
+
+
+class ParagraphWhisperModel(BaseWhisperModel):
     def __init__(self, args=None):
-        super().__init__()
-
-        self.save_hyperparameters(args)
-
-        self.n_classes = self.hparams.n_classes
-        self.lr = self.hparams.lr
-        self.batch_size = self.hparams.batch_size
-
-        # Whisper 모델 및 전처리기 설정
-        self.whisper_model = WhisperModel.from_pretrained("openai/whisper-small")
-
-        # Whisper encoder만 사용하므로 decoder 파라미터는 비활성화
-        for param in self.whisper_model.decoder.parameters():
-            param.requires_grad = False
-
-        # Whisper encoder만 train 모드로 설정 (fine-tuning을 위해)
-        self.whisper_model.encoder.train()
-        self.whisper_model.decoder.eval()
-
-        self.feature_extractor = WhisperFeatureExtractor.from_pretrained("openai/whisper-small")
-        whisper_hidden_size = self.whisper_model.config.d_model
-
-        # 단일 오디오 입력용 후처리 레이어
-        self.post_whisper_layer = WhisperPostProcessLayer(input_dim=whisper_hidden_size, output_dim=256, dropout_rate=0.3)
-
-        # 분류기 (LayerNorm 사용으로 DDP 호환성 향상)
-        self.classifier = nn.Sequential(
-            nn.Linear(256, 128),
-            nn.LayerNorm(128),
-            nn.ReLU(),
-            nn.Dropout(p=0.3),
-            nn.Linear(128, self.n_classes)
-        )
-
-        # 손실 함수 설정 (class weight는 setup에서 계산)
-        self.loss_fn = nn.CrossEntropyLoss()
-
-        # TorchMetrics 설정
-        metrics = torchmetrics.MetricCollection({
-            'accuracy': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='micro'),
-            'macro_accuracy': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='macro'),
-            'macro_f1': torchmetrics.F1Score(task="multiclass", num_classes=self.n_classes, average='macro'),
-            'micro_f1': torchmetrics.F1Score(task="multiclass", num_classes=self.n_classes, average='micro')
-        })
-        self.train_metrics = metrics.clone(prefix='train/')
-        self.val_metrics = metrics.clone(prefix='val/')
-        self.test_metrics = metrics.clone(prefix='test/')
-        self.macro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='macro')
-        self.micro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='micro')
-
-        self.validation_step_outputs = []
-        self.test_step_outputs = []
+        super().__init__(args)
 
     def setup(self, stage: str):
         # AUDIO_DATA_HOME 기준으로 경로 구성
@@ -126,19 +36,7 @@ class ParagraphWhisperModel(pl.LightningModule):
 
             # Class weight 계산 (훈련시에만 필요)
             train_labels = [sample['severity'] for sample in self.train_dataset.samples]
-            class_weights_val = torch.tensor(compute_class_weight(
-                class_weight='balanced',
-                classes=np.unique(train_labels),
-                y=train_labels
-            ), dtype=torch.float32)
-
-            # DDP 환경에서 안전하게 클래스 가중치 등록
-            if not hasattr(self, 'class_weights'):
-                self.register_buffer('class_weights', class_weights_val)
-
-            # 손실 함수를 클래스 가중치와 함께 초기화
-            self.loss_fn = nn.CrossEntropyLoss(weight=self.class_weights, reduction='mean')
-            print(f"Class weights: {self.class_weights}")
+            self.setup_class_weights(train_labels)
 
         if stage == "test" or stage is None:
             # 테스트용 데이터셋
@@ -149,7 +47,12 @@ class ParagraphWhisperModel(pl.LightningModule):
             if not hasattr(self, 'class_weights'):
                 # 더미 클래스 가중치 (체크포인트에서 실제 값이 로딩됨)
                 self.register_buffer('class_weights', torch.ones(self.n_classes, dtype=torch.float32))
-                self.loss_fn = nn.CrossEntropyLoss(weight=self.class_weights, reduction='mean')
+                self.loss_fn = torch.nn.CrossEntropyLoss(weight=self.class_weights, reduction='mean')
+
+    def get_wav_file_from_batch(self, batch_idx):
+        """배치 인덱스에서 WAV 파일명을 가져오는 메서드"""
+        sample = self.test_dataset.samples[batch_idx]
+        return sample['segment']['wav_file']
 
     def train_dataloader(self):
         return DataLoader(self.train_dataset, batch_size=self.batch_size, num_workers=4, shuffle=True, pin_memory=True)
@@ -160,202 +63,60 @@ class ParagraphWhisperModel(pl.LightningModule):
     def test_dataloader(self):
         return DataLoader(self.test_dataset, batch_size=1, num_workers=4, shuffle=False, pin_memory=True)
 
-    def forward(self, audio_input):
-        # DDP 환경에서 안전한 처리를 위해 CPU에서 전처리 후 GPU로 이동
-        batch_size = audio_input.size(0)
 
-        # 배치별로 처리하여 메모리 효율성 향상
-        audio_list = []
-        for i in range(batch_size):
-            audio_sample = audio_input[i].squeeze().cpu().numpy()
-            audio_list.append(audio_sample)
-
-        # Feature extraction (Whisper는 30초 고정 길이를 기대함)
-        inputs = self.feature_extractor(
-            audio_list,
-            return_tensors="pt",
-            sampling_rate=16000,
-            padding="max_length",  # 30초까지 패딩
-            max_length=30 * 16000,  # 30초 * 16kHz
-            truncation=True
-        )
-        input_features = inputs.input_features.to(self.device)
-
-        # Whisper encoder
-        whisper_output = self.whisper_model.encoder(input_features).last_hidden_state
-        features = self.post_whisper_layer(whisper_output)
-        out = self.classifier(features)
-        return out
-
-    def _shared_step(self, batch):
-        audio, y = batch
-        audio = pad_sequence(audio, batch_first=True, padding_value=0)
-        logits = self(audio)
-        loss = self.loss_fn(logits, y)
-        preds = torch.argmax(logits, dim=-1)
-        return loss, y, preds
-
-    def training_step(self, batch, batch_idx):
-        loss, y, preds = self._shared_step(batch)
-        self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True)
-        self.train_metrics.update(preds, y)
-        return loss
-
-    def on_train_epoch_end(self):
-        self.log_dict(self.train_metrics.compute(), on_step=False, on_epoch=True, sync_dist=True)
-
-    def validation_step(self, batch, batch_idx):
-        loss, y, preds = self._shared_step(batch)
-        self.log("val/loss", loss, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
-        self.val_metrics.update(preds, y)
-        self.validation_step_outputs.append({"y": y, "preds": preds})
-        return {"val_loss": loss, "y": y, "preds": preds}
-
-    def on_validation_epoch_end(self):
-        self.log_dict(self.val_metrics.compute(), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
-
-        all_y = torch.cat([x["y"] for x in self.validation_step_outputs])
-        all_preds = torch.cat([x["preds"] for x in self.validation_step_outputs])
-        self.log("val/macro_acc", self.macro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
-        self.log("val/micro_acc", self.micro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
-        self.validation_step_outputs.clear()
-
-    def test_step(self, batch, batch_idx):
-        loss, y, preds = self._shared_step(batch)
-        self.test_metrics.update(preds, y)
-
-        # 파일명 정보 가져오기
-        sample = self.test_dataset.samples[batch_idx]
-        wav_file = sample['segment']['wav_file']
-
-        self.test_step_outputs.append({"y": y, "preds": preds, "wav_file": wav_file})
-        return {"test_loss": loss, "y": y, "preds": preds}
-
-    def on_test_epoch_end(self):
-        self.log_dict(self.test_metrics.compute(), on_step=False, on_epoch=True, sync_dist=True)
-
-        all_y = torch.cat([x["y"] for x in self.test_step_outputs])
-        all_preds = torch.cat([x["preds"] for x in self.test_step_outputs])
-        all_wav_files = [x["wav_file"] for x in self.test_step_outputs]
-
-        true_y = all_y.detach().cpu().numpy()
-        pred_y = all_preds.detach().cpu().numpy()
-
-        macro_acc = self.macro_avg_metric(all_preds, all_y)
-        micro_acc = self.micro_avg_metric(all_preds, all_y)
-
-        print(f"Test Macro Accuracy: {macro_acc:.4f}")
-        print(f"Test Micro Accuracy: {micro_acc:.4f}")
-        print(f"Test F1 Score: {f1_score(true_y, pred_y, average='macro'):.4f}")
-
-        # Confusion Matrix 출력 (텍스트)
-        cf = confusion_matrix(true_y, pred_y)
-        print("\n--- Confusion Matrix ---")
-        print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
-        print("Rows: True Label, Columns: Predicted Label")
-        print(cf)
-
-        # 클래스별 정확도
-        class_accuracies = cf.diagonal() / cf.sum(axis=1)
-        class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
-        print(f"\n--- 클래스별 정확도 ---")
-        for i, (name, acc) in enumerate(zip(class_names, class_accuracies)):
-            print(f"{name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
-
-        # Confusion Matrix 시각화
-        _, ax = plt.subplots(figsize=(8, 6))
-        sns.heatmap(cf, annot=True, fmt='d', cmap='Blues', ax=ax,
-                    xticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'],
-                    yticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'])
-        plt.title(f"Balanced Accuracy: {macro_acc*100:.2f}%, Accuracy: {micro_acc*100:.2f}%")
-        plt.ylabel("True Label")
-        plt.xlabel("Predicted Label")
-        plt.tight_layout()
-
-        # 파일로 저장하고 출력
-        import os
-
-        # 태스크와 체크포인트 정보 추출
-        task_name = "paragraph"  # 문단읽기 태스크 (006)
-
-        # 체크포인트 경로에서 에포크와 성능 정보 추출
-        ckpt_path = None
-        if hasattr(self, 'trainer') and hasattr(self.trainer, 'ckpt_path') and self.trainer.ckpt_path:
-            ckpt_path = self.trainer.ckpt_path
-        elif hasattr(self.hparams, 'ckpt_path') and self.hparams.ckpt_path:
-            ckpt_path = self.hparams.ckpt_path
-        else:
-            # args에서 체크포인트 경로 가져오기
-            import sys
-            for i, arg in enumerate(sys.argv):
-                if arg == '--ckpt_path' and i + 1 < len(sys.argv):
-                    ckpt_path = sys.argv[i + 1]
-                    break
-
-        # 파일명 정보 추출
-        epoch_str = "unknown"
-        ckpt_info = "unknown"
-
-        if ckpt_path:
-            import re
-            ckpt_filename = os.path.basename(ckpt_path)
-            print(f"사용된 체크포인트 파일: {ckpt_filename}")
-
-            # 실제 파일명 패턴에 맞는 정규식: paragraph_whisper_49_0.8017.ckpt
-            match = re.search(r'paragraph_whisper_(\d+)_([0-9.]+)\.ckpt', ckpt_filename)
-
-            if match:
-                epoch_str = match.group(1)
-                accuracy = match.group(2)
-                ckpt_info = f"epoch{epoch_str}_acc{accuracy.replace('.', '')}"
-                print(f"추출된 정보 - Epoch: {epoch_str}, Validation Accuracy: {accuracy}")
-            else:
-                # 대체 방법: 파일명에서 직접 추출
-                ckpt_info = ckpt_filename.replace('.ckpt', '').replace('paragraph_whisper_', '')
-                print(f"정규식 매칭 실패 - 파일명에서 직접 추출: {ckpt_info}")
-        else:
-            print("경고: 체크포인트 경로를 찾을 수 없어 epoch 정보를 알 수 없습니다")
-
-        # 폴더 생성 및 파일명 구성
-        save_dir = f"test_cm/{task_name}"
-        os.makedirs(save_dir, exist_ok=True)
-
-        filename = f"test_confusion_matrix_{ckpt_info}.png"
-        save_path = os.path.join(save_dir, filename)
-
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-        print(f"\n--- Confusion Matrix 저장됨: {save_path} ---")
-        plt.show()
-
-        # 예측 결과를 CSV로 저장
-        csv_filename = f"test_predictions_{ckpt_info}.csv"
-        csv_save_path = os.path.join(save_dir, csv_filename)
-
-        # DataFrame 생성
-        results_df = pd.DataFrame({
-            'wav_file': all_wav_files,
-            'true_label': true_y,
-            'predicted_label': pred_y
-        })
-
-        # CSV로 저장
-        results_df.to_csv(csv_save_path, index=False, encoding='utf-8')
-
-        print(f"--- 예측 결과 저장됨: {csv_save_path} ---")
-        if epoch_str != "unknown":
-            print(f"--- 사용된 체크포인트: Epoch {epoch_str} ---")
-
-        # 간단한 통계 출력
-        print(f"총 테스트 샘플 수: {len(results_df)}")
-        print(f"정확히 예측된 샘플 수: {(results_df['true_label'] == results_df['predicted_label']).sum()}")
-
-        self.test_step_outputs.clear()
-
-    def configure_optimizers(self):
-        return torch.optim.Adam(self.parameters(), lr=self.lr)
 
 
 if __name__ == "__main__":
+
+    """
+    사용 예시:
+
+    # 단일 태스크 (문단읽기) 학습 - 자동 실험 ID 생성
+    python whisper_paragraph_model.py --is_train --task_code 006 --model_architecture whisper
+
+    # 커스텀 실험 ID로 학습
+    python whisper_paragraph_model.py --is_train --task_code 006 --model_architecture whisper --experiment_id lr_001_bs_16
+
+    # 멀티 태스크 실험
+    python whisper_paragraph_model.py --is_train --task_code 006 --is_multi_task --model_architecture whisper_multi --experiment_id multi_exp_v1
+
+    # 같은 아키텍처로 여러 실험 (각각 다른 실험 ID)
+    python whisper_paragraph_model.py --is_train --task_code 006 --model_architecture whisper --experiment_id exp_lr_high
+    python whisper_paragraph_model.py --is_train --task_code 006 --model_architecture whisper --experiment_id exp_lr_low
+
+    # 저장된 모든 체크포인트 성능 비교 테스트 (학습 완료 후)
+    python whisper_paragraph_model.py --task_code 006 --model_architecture whisper --experiment_id exp_lr_high --test_all_checkpoints
+
+    # 특정 체크포인트로 단일 테스트
+    python whisper_paragraph_model.py --task_code 006 --ckpt_path checkpoints/single_task/paragraph/whisper/exp_lr_high/whisper_006_49_0.8017.ckpt
+
+    결과 저장 구조:
+    checkpoints/
+    ├── single_task/
+    │   └── paragraph/
+    │       └── whisper/
+    │           ├── exp_20241201_143022/    # 자동 생성된 실험 ID
+    │           ├── lr_001_bs_16/           # 커스텀 실험 ID
+    │           ├── exp_lr_high/
+    │           └── exp_lr_low/
+    └── multi_task/
+        └── paragraph/
+            └── whisper_multi/
+                └── multi_exp_v1/
+
+    test_results/
+    ├── single_task/
+    │   └── paragraph/
+    │       └── whisper/
+    │           ├── exp_20241201_143022/
+    │           ├── lr_001_bs_16/
+    │           ├── exp_lr_high/
+    │           └── exp_lr_low/
+    └── multi_task/
+        └── paragraph/
+            └── whisper_multi/
+                └── multi_exp_v1/
+    """
     parser = ArgumentParser()
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--batch_size", type=int, default=8)
@@ -367,20 +128,16 @@ if __name__ == "__main__":
     parser.add_argument('--is_train', action='store_true', default=False)
     parser.add_argument('--ckpt_path', type=str, default=None, help='Path to checkpoint file for testing')
 
+    # 실험 조직화를 위한 새로운 파라미터들
+    parser.add_argument('--task_code', type=str, default='006', help='Task code (006 for paragraph reading)')
+    parser.add_argument('--is_multi_task', action='store_true', default=False, help='Whether this is a multi-task experiment')
+    parser.add_argument('--model_architecture', type=str, default='whisper', help='Model architecture name for folder organization')
+    parser.add_argument('--experiment_id', type=str, default=None, help='Unique experiment ID. If not provided, timestamp-based ID will be generated')
+    parser.add_argument('--test_all_checkpoints', action='store_true', default=False, help='Test all checkpoints in the checkpoint directory for performance comparison')
+
     args = parser.parse_args()
 
     model = ParagraphWhisperModel(args=args)
-
-    # checkpoints 디렉토리가 없으면 생성
-    os.makedirs("checkpoints", exist_ok=True)
-
-    checkpoint_callback = ModelCheckpoint(
-        dirpath="checkpoints/",
-        filename="paragraph_whisper_{epoch:02d}_{val/macro_accuracy:.4f}",
-        save_top_k=5,
-        monitor="val/macro_accuracy",
-        mode="max",
-    )
 
     # PyTorch 성능 최적화 설정 (Tensor Cores 활용)
     import torch
@@ -397,6 +154,51 @@ if __name__ == "__main__":
         ddp_strategy = "auto"
         sync_batchnorm = False
 
+    # 계층적 체크포인트 디렉토리 생성
+    checkpoint_dir, experiment_id = create_checkpoint_directory(
+        task_code=args.task_code,
+        is_multi_task=args.is_multi_task,
+        model_architecture=args.model_architecture,
+        experiment_id=args.experiment_id  # 사용자 지정 ID 또는 None
+    )
+
+    # 추가 메타데이터 정보
+    training_metadata = {
+        "script_name": __file__,
+        "command_line_args": vars(args),
+        "experiment_organization": {
+            "task_code": args.task_code,
+            "is_multi_task": args.is_multi_task,
+            "model_architecture": args.model_architecture,
+            "experiment_id": experiment_id,
+            "checkpoint_directory": checkpoint_dir
+        },
+        "whisper_model_details": {
+            "pretrained_model": "openai/whisper-small",
+            "encoder_trainable": True,
+            "decoder_trainable": False
+        },
+        "data_preprocessing": {
+            "sampling_rate": 16000,
+            "max_audio_length_seconds": 30,
+            "padding": "max_length",
+            "truncation": True
+        }
+    }
+
+    # 파일명에 모델 아키텍처 정보 포함
+    filename_template = f"{args.model_architecture}-{{epoch:02d}}-macro_acc={{macro_accuracy:.4f}}"
+
+    checkpoint_callback = DetailedModelCheckpoint(
+        dirpath=checkpoint_dir,
+        filename=filename_template,
+        save_top_k=5,
+        monitor="val/macro_accuracy",
+        mode="max",
+        training_metadata=training_metadata
+    )
+
+    # 실제 trainer 생성
     trainer = pl.Trainer(
         max_epochs=args.max_epochs,
         accelerator="gpu",
@@ -405,7 +207,7 @@ if __name__ == "__main__":
         precision="16-mixed",
         enable_progress_bar=True,
         enable_model_summary=True,
-        # DDP 관련 설정 (unused parameters 허용)
+        # DDP 관련 설정
         strategy=ddp_strategy,
         sync_batchnorm=sync_batchnorm,
         # 멀티 GPU 환경에서 안정성을 위한 설정
@@ -416,13 +218,44 @@ if __name__ == "__main__":
         enable_checkpointing=True
     )
 
-    if args.is_train:
-        trainer.fit(model)
-        trainer.test(model)
-    else:
-        # 테스트 모드에서 체크포인트 경로가 지정된 경우 해당 체크포인트로 테스트
-        if args.ckpt_path:
-            trainer.test(model, ckpt_path=args.ckpt_path)
+    try:
+        if args.is_train:
+            # 학습 실행
+            trainer.fit(model)
+
+            # DDP 환경에서 rank 0에서만 모든 체크포인트 테스트
+            if is_rank_zero():
+                print("\n🚀 학습 완료! 저장된 모든 체크포인트 테스트를 시작합니다...")
+
+                # 체크포인트 디렉토리에서 모든 체크포인트 파일 찾기
+                checkpoint_files = find_checkpoints_in_directory(checkpoint_dir)
+
+                if checkpoint_files:
+                    # 모든 체크포인트에 대해 테스트 실행
+                    test_all_checkpoints(trainer, model, checkpoint_files)
+                else:
+                    print("❌ 테스트할 체크포인트가 없습니다. 기본 테스트를 실행합니다.")
+                    trainer.test(model)
+            else:
+                # DDP 환경에서 rank 0이 아닌 경우 기본 테스트만 실행
+                trainer.test(model)
         else:
-            print("Warning: No checkpoint path provided for testing. Using untrained model.")
-            trainer.test(model)
+            # 테스트 모드
+            if args.test_all_checkpoints:
+                # 모든 체크포인트 성능 비교 테스트
+                if is_rank_zero():
+                    print("🔍 모든 체크포인트 성능 비교 테스트 모드")
+                checkpoint_files = find_checkpoints_in_directory(checkpoint_dir)
+                if checkpoint_files:
+                    test_all_checkpoints(trainer, model, checkpoint_files)
+                elif is_rank_zero():
+                    print("❌ 테스트할 체크포인트가 없습니다.")
+            elif args.ckpt_path:
+                # 특정 체크포인트로 테스트
+                trainer.test(model, ckpt_path=args.ckpt_path)
+            else:
+                if is_rank_zero():
+                    print("Warning: No checkpoint path provided for testing. Using untrained model.")
+                trainer.test(model)
+    finally:
+        pass

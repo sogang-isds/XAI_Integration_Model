@@ -109,14 +109,31 @@ class ParagraphDataset(Dataset):
                         'severity': severity
                     })
 
-        print(f"Loaded {len(self.samples)} segments from {len(self.segment_data['speaker'])} speakers")
+        # DDP 환경에서는 rank 0에서만 출력
+        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
+            # 데이터셋 종류 확인 (파일명에서 추출)
+            dataset_type = "Unknown"
+            if "train" in json_path:
+                dataset_type = "Training"
+            elif "valid" in json_path:
+                dataset_type = "Validation"
+            elif "test" in json_path:
+                dataset_type = "Test"
 
-        # 심각도 분포 출력
-        severity_counts = {}
-        for sample in self.samples:
-            severity = sample['severity']
-            severity_counts[severity] = severity_counts.get(severity, 0) + 1
-        print(f"Severity distribution: {severity_counts}")
+            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} segments from {len(self.segment_data['speaker'])} speakers")
+
+            # 심각도 분포 출력
+            severity_counts = {}
+            for sample in self.samples:
+                severity = sample['severity']
+                severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+            # 심각도 라벨명과 함께 출력
+            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
+            print(f"[{dataset_type} Dataset] Severity distribution:")
+            for severity_code, count in sorted(severity_counts.items()):
+                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
+                print(f"  {severity_code}({severity_name}): {count} samples")
 
     def __len__(self):
         return len(self.samples)

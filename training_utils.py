@@ -1,0 +1,449 @@
+"""
+공통 학습 유틸리티 함수들
+다양한 태스크에서 재사용 가능한 학습 관련 함수들을 모아놓은 모듈
+"""
+
+import os
+import torch
+import torch.distributed as dist
+from datetime import datetime
+import json
+import pandas as pd
+from sklearn.metrics import confusion_matrix, f1_score
+import matplotlib.pyplot as plt
+import seaborn as sns
+import numpy as np
+from pytorch_lightning.callbacks import ModelCheckpoint
+from common import AUDIO_DATA_HOME
+
+
+def is_rank_zero():
+    """DDP 환경에서 rank 0인지 확인"""
+    return int(os.environ.get('LOCAL_RANK', 0)) == 0
+
+
+def get_rank():
+    """현재 프로세스의 rank 반환"""
+    return int(os.environ.get('LOCAL_RANK', 0))
+
+
+def barrier():
+    """DDP 환경에서 모든 프로세스 동기화"""
+    if dist.is_initialized():
+        dist.barrier()
+
+
+def create_checkpoint_directory(task_code, is_multi_task=False, model_architecture="whisper", experiment_id=None):
+    """
+    체크포인트 저장을 위한 계층적 디렉토리 구조 생성
+
+    Args:
+        task_code (str): 태스크 코드 (예: "006")
+        is_multi_task (bool): 멀티 태스크 여부
+        model_architecture (str): 모델 아키텍처명
+        experiment_id (str, optional): 실험 고유 ID. None이면 타임스탬프 기반으로 생성
+
+    Returns:
+        tuple: (생성된 디렉토리 경로, experiment_id)
+    """
+    # 태스크 타입 매핑
+    task_mapping = {
+        "001": "mpt_ah",      # MPT 아
+        "002": "ddk_puh",     # DDK 퍼
+        "003": "ddk_tuh",     # DDK 터
+        "004": "ddk_kuh",     # DDK 커
+        "005": "ddk_puhtuhkuh", # DDK 퍼터커
+        "006": "paragraph",   # 문단읽기
+        "007": "mpt_ee",      # MPT 이
+        "008": "mpt_oo",      # MPT 우
+        "009": "word_reading" # 단어읽기
+    }
+
+    # 실험 ID가 없으면 타임스탬프 기반으로 생성
+    if experiment_id is None:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        experiment_id = f"exp_{timestamp}"
+
+    # 기본 구조: checkpoints/single_task|multi_task/task_type/model_architecture/experiment_id/
+    base_dir = "checkpoints"
+    task_mode = "multi_task" if is_multi_task else "single_task"
+    task_type = task_mapping.get(task_code, f"task_{task_code}")
+
+    checkpoint_dir = os.path.join(base_dir, task_mode, task_type, model_architecture, experiment_id)
+
+    # DDP 환경에서 rank 0에서만 디렉토리 생성 및 메시지 출력
+    if is_rank_zero():
+        os.makedirs(checkpoint_dir, exist_ok=True)
+        print(f"체크포인트 디렉토리 생성됨: {checkpoint_dir}")
+
+    # 다른 프로세스들이 디렉토리 생성을 기다림
+    barrier()
+
+    return checkpoint_dir, experiment_id
+
+
+def find_checkpoints_in_directory(checkpoint_dir):
+    """
+    체크포인트 디렉토리에서 모든 .ckpt 파일을 찾아 성능 순으로 정렬하여 반환
+
+    Args:
+        checkpoint_dir (str): 체크포인트가 저장된 디렉토리 경로
+
+    Returns:
+        list: 성능 순으로 정렬된 체크포인트 파일 경로 리스트
+    """
+    if not os.path.exists(checkpoint_dir):
+        if is_rank_zero():
+            print(f"체크포인트 디렉토리가 존재하지 않습니다: {checkpoint_dir}")
+        return []
+
+    # .ckpt 파일들 찾기
+    checkpoint_files = []
+    for file in os.listdir(checkpoint_dir):
+        if file.endswith('.ckpt'):
+            checkpoint_files.append(os.path.join(checkpoint_dir, file))
+
+    if not checkpoint_files:
+        if is_rank_zero():
+            print(f"체크포인트 파일이 없습니다: {checkpoint_dir}")
+        return []
+
+    # 파일명에서 성능 지표 추출하여 정렬 (높은 성능부터)
+    def extract_performance(filepath):
+        filename = os.path.basename(filepath)
+        # 정규식으로 성능 지표 추출: model_task_epoch_accuracy.ckpt 형태
+        import re
+        match = re.search(r'_(\d+)_([0-9.]+)\.ckpt$', filename)
+        if match:
+            return float(match.group(2))  # validation accuracy
+        return 0.0
+
+    # 성능 기준으로 내림차순 정렬
+    checkpoint_files.sort(key=extract_performance, reverse=True)
+
+    if is_rank_zero():
+        print(f"발견된 체크포인트 파일 수: {len(checkpoint_files)}")
+        for i, ckpt in enumerate(checkpoint_files):
+            perf = extract_performance(ckpt)
+            print(f"  {i+1}. {os.path.basename(ckpt)} (val_acc: {perf:.4f})")
+
+    return checkpoint_files
+
+
+def test_all_checkpoints(trainer, model, checkpoint_files):
+    """
+    모든 체크포인트에 대해 테스트를 실행하고 결과를 비교
+    DDP 환경에서는 rank 0에서만 실행
+
+    Args:
+        trainer: PyTorch Lightning Trainer
+        model: 모델 인스턴스
+        checkpoint_files (list): 테스트할 체크포인트 파일 경로 리스트
+    """
+    # DDP 환경에서는 rank 0에서만 실행
+    if not is_rank_zero():
+        return
+
+    if not checkpoint_files:
+        print("테스트할 체크포인트가 없습니다.")
+        return
+
+    print(f"\n{'='*60}")
+    print(f"🔍 {len(checkpoint_files)}개 체크포인트 성능 비교 테스트 시작")
+    print(f"{'='*60}")
+
+    results_summary = []
+
+    for i, ckpt_path in enumerate(checkpoint_files):
+        ckpt_name = os.path.basename(ckpt_path)
+        print(f"\n📊 [{i+1}/{len(checkpoint_files)}] 테스트 중: {ckpt_name}")
+        print("-" * 50)
+
+        try:
+            # 각 체크포인트로 테스트 실행
+            test_results = trainer.test(model, ckpt_path=ckpt_path, verbose=False)
+
+            # 결과 수집 (trainer.logged_metrics에서 가져옴)
+            if test_results and len(test_results) > 0:
+                metrics = test_results[0]
+                macro_acc = metrics.get('test/macro_accuracy', 0.0)
+                micro_acc = metrics.get('test/accuracy', 0.0)
+                macro_f1 = metrics.get('test/macro_f1', 0.0)
+                micro_f1 = metrics.get('test/micro_f1', 0.0)
+
+                results_summary.append({
+                    'checkpoint': ckpt_name,
+                    'macro_accuracy': macro_acc,
+                    'micro_accuracy': micro_acc,
+                    'macro_f1': macro_f1,
+                    'micro_f1': micro_f1
+                })
+
+                print(f"✅ Macro Accuracy: {macro_acc:.4f}")
+                print(f"✅ Micro Accuracy: {micro_acc:.4f}")
+                print(f"✅ Macro F1: {macro_f1:.4f}")
+                print(f"✅ Micro F1: {micro_f1:.4f}")
+            else:
+                print("❌ 테스트 결과를 가져올 수 없습니다.")
+
+        except Exception as e:
+            print(f"❌ 테스트 실패: {str(e)}")
+            continue
+
+    # 최종 결과 요약 출력
+    print(f"\n{'='*60}")
+    print("📋 전체 체크포인트 성능 요약")
+    print(f"{'='*60}")
+
+    if results_summary:
+        # DataFrame으로 정리하여 출력
+        df = pd.DataFrame(results_summary)
+
+        print("\n🏆 성능 순위 (Macro Accuracy 기준):")
+        df_sorted = df.sort_values('macro_accuracy', ascending=False)
+        for idx, row in df_sorted.iterrows():
+            rank = list(df_sorted.index).index(idx) + 1
+            print(f"  {rank}위. {row['checkpoint']}")
+            print(f"      Macro Acc: {row['macro_accuracy']:.4f}, Micro Acc: {row['micro_accuracy']:.4f}")
+            print(f"      Macro F1: {row['macro_f1']:.4f}, Micro F1: {row['micro_f1']:.4f}")
+
+        # 최고 성능 체크포인트 정보
+        best_checkpoint = df_sorted.iloc[0]
+        print(f"\n🥇 최고 성능 체크포인트: {best_checkpoint['checkpoint']}")
+        print(f"   Macro Accuracy: {best_checkpoint['macro_accuracy']:.4f}")
+        print(f"   Micro Accuracy: {best_checkpoint['micro_accuracy']:.4f}")
+
+        # CSV로 결과 저장
+        summary_path = os.path.join(os.path.dirname(checkpoint_files[0]), "checkpoint_performance_summary.csv")
+        df_sorted.to_csv(summary_path, index=False, encoding='utf-8')
+        print(f"\n💾 성능 요약 저장됨: {summary_path}")
+    else:
+        print("❌ 유효한 테스트 결과가 없습니다.")
+
+    print(f"{'='*60}")
+    print("🎉 모든 체크포인트 테스트 완료!")
+    print(f"{'='*60}\n")
+
+
+def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
+                     task_code, is_multi_task, model_architecture, experiment_id, ckpt_path=None):
+    """
+    테스트 결과를 시각화하고 CSV로 저장
+
+    Args:
+        true_y: 실제 레이블
+        pred_y: 예측 레이블
+        all_wav_files: WAV 파일명 리스트
+        macro_acc: Macro accuracy
+        micro_acc: Micro accuracy
+        task_code: 태스크 코드
+        is_multi_task: 멀티태스크 여부
+        model_architecture: 모델 아키텍처
+        experiment_id: 실험 ID
+        ckpt_path: 체크포인트 경로 (선택사항)
+    """
+    # 체크포인트 정보 추출
+    epoch_str = "unknown"
+    ckpt_info = "unknown"
+
+    if ckpt_path:
+        import re
+        ckpt_filename = os.path.basename(ckpt_path)
+        print(f"사용된 체크포인트 파일: {ckpt_filename}")
+
+        # 파일명 패턴에서 에포크와 성능 정보 추출
+        match = re.search(r'_(\d+)_([0-9.]+)\.ckpt', ckpt_filename)
+        if match:
+            epoch_str = match.group(1)
+            accuracy = match.group(2)
+            ckpt_info = f"epoch{epoch_str}_acc{accuracy.replace('.', '')}"
+            print(f"추출된 정보 - Epoch: {epoch_str}, Validation Accuracy: {accuracy}")
+        else:
+            # 대체 방법: 파일명에서 직접 추출
+            ckpt_info = ckpt_filename.replace('.ckpt', '')
+            print(f"정규식 매칭 실패 - 파일명에서 직접 추출: {ckpt_info}")
+    else:
+        print("경고: 체크포인트 경로를 찾을 수 없어 epoch 정보를 알 수 없습니다")
+
+    # Confusion Matrix 계산 및 출력 (텍스트)
+    cf = confusion_matrix(true_y, pred_y)
+    print(f"Test Macro Accuracy: {macro_acc:.4f}")
+    print(f"Test Micro Accuracy: {micro_acc:.4f}")
+    print(f"Test F1 Score: {f1_score(true_y, pred_y, average='macro'):.4f}")
+
+    print("\n--- Confusion Matrix ---")
+    print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
+    print("Rows: True Label, Columns: Predicted Label")
+    print(cf)
+
+    # 클래스별 정확도
+    class_accuracies = cf.diagonal() / cf.sum(axis=1)
+    class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+    print(f"\n--- 클래스별 정확도 ---")
+    for i, (name, acc) in enumerate(zip(class_names, class_accuracies)):
+        print(f"{name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
+
+    # Confusion Matrix 시각화
+    _, ax = plt.subplots(figsize=(8, 6))
+    sns.heatmap(cf, annot=True, fmt='d', cmap='Blues', ax=ax,
+                xticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'],
+                yticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'])
+    plt.title(f"Balanced Accuracy: {macro_acc*100:.2f}%, Accuracy: {micro_acc*100:.2f}%")
+    plt.ylabel("True Label")
+    plt.xlabel("Predicted Label")
+    plt.tight_layout()
+
+    # 테스트 결과 저장 디렉토리 구조 생성
+    task_mapping = {
+        "001": "mpt_ah", "002": "ddk_puh", "003": "ddk_tuh", "004": "ddk_kuh",
+        "005": "ddk_puhtuhkuh", "006": "paragraph", "007": "mpt_ee",
+        "008": "mpt_oo", "009": "word_reading"
+    }
+
+    task_mode = "multi_task" if is_multi_task else "single_task"
+    task_type = task_mapping.get(task_code, f"task_{task_code}")
+
+    save_dir = os.path.join("test_results", task_mode, task_type, model_architecture, experiment_id)
+    os.makedirs(save_dir, exist_ok=True)
+
+    # Confusion Matrix 이미지 저장
+    filename = f"test_confusion_matrix_{ckpt_info}.png"
+    save_path = os.path.join(save_dir, filename)
+    plt.savefig(save_path, dpi=300, bbox_inches='tight')
+    print(f"\n--- Confusion Matrix 저장됨: {save_path} ---")
+    plt.close()
+
+    # 예측 결과를 CSV로 저장
+    csv_filename = f"test_predictions_{ckpt_info}.csv"
+    csv_save_path = os.path.join(save_dir, csv_filename)
+
+    # DataFrame 생성
+    results_df = pd.DataFrame({
+        'wav_file': all_wav_files,
+        'true_label': true_y,
+        'predicted_label': pred_y
+    })
+
+    # CSV로 저장
+    results_df.to_csv(csv_save_path, index=False, encoding='utf-8')
+
+    print(f"--- 예측 결과 저장됨: {csv_save_path} ---")
+    if epoch_str != "unknown":
+        print(f"--- 사용된 체크포인트: Epoch {epoch_str} ---")
+
+    # 간단한 통계 출력
+    print(f"총 테스트 샘플 수: {len(results_df)}")
+    print(f"정확히 예측된 샘플 수: {(results_df['true_label'] == results_df['predicted_label']).sum()}")
+
+
+class DetailedModelCheckpoint(ModelCheckpoint):
+    """학습 파라미터와 파일 정보를 메타데이터로 저장하는 커스텀 체크포인트 콜백"""
+
+    def __init__(self, *args, **kwargs):
+        # 추가 메타데이터를 위한 파라미터들
+        self.training_metadata = kwargs.pop('training_metadata', {})
+        super().__init__(*args, **kwargs)
+        # 전체 학습 메타데이터를 저장할 통합 JSON 파일 경로
+        self.unified_metadata_filepath = None
+        self.checkpoints_history = []
+
+    def _save_checkpoint(self, trainer, filepath):
+        # 기본 체크포인트 저장
+        super()._save_checkpoint(trainer, filepath)
+
+        # 멀티 GPU 환경에서 rank 0 프로세스만 메타데이터 저장
+        if trainer.is_global_zero:
+            # 통합 메타데이터 파일 경로 설정 (처음 한 번만)
+            if self.unified_metadata_filepath is None:
+                checkpoint_dir = os.path.dirname(filepath)
+                self.unified_metadata_filepath = os.path.join(checkpoint_dir, "training_metadata.json")
+
+            # 현재 시간
+            current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            # 학습 파라미터 정보 수집
+            hparams = trainer.lightning_module.hparams
+
+            # 현재 에포크와 성능 지표
+            current_epoch = trainer.current_epoch
+
+            # 검증 지표들 수집
+            logged_metrics = trainer.logged_metrics
+            val_metrics = {k: float(v) for k, v in logged_metrics.items() if k.startswith('val/')}
+
+            # 현재 체크포인트 정보
+            checkpoint_info = {
+                "checkpoint_file": os.path.basename(filepath),
+                "saved_at": current_time,
+                "epoch": current_epoch,
+                "val_macro_accuracy": val_metrics.get('val/macro_accuracy', 0.0),
+                "val_micro_accuracy": val_metrics.get('val/accuracy', 0.0),
+                "val_macro_f1": val_metrics.get('val/macro_f1', 0.0),
+                "val_loss": val_metrics.get('val/loss', 0.0)
+            }
+
+            # 체크포인트 히스토리에 추가
+            self.checkpoints_history.append(checkpoint_info)
+
+            # 기존 메타데이터 파일이 있으면 읽기
+            if os.path.exists(self.unified_metadata_filepath):
+                try:
+                    with open(self.unified_metadata_filepath, 'r', encoding='utf-8') as f:
+                        full_metadata = json.load(f)
+                except:
+                    full_metadata = {}
+            else:
+                # 첫 번째 체크포인트일 때 전체 메타데이터 구조 생성
+                full_metadata = {
+                    "training_info": {
+                        "training_started": current_time,
+                        "checkpoint_dir": os.path.dirname(filepath)
+                    },
+                    "training_parameters": {
+                        "learning_rate": float(hparams.lr) if hasattr(hparams, 'lr') else None,
+                        "batch_size": int(hparams.batch_size) if hasattr(hparams, 'batch_size') else None,
+                        "max_epochs": int(hparams.max_epochs) if hasattr(hparams, 'max_epochs') else None,
+                        "n_classes": int(hparams.n_classes) if hasattr(hparams, 'n_classes') else None,
+                        "n_gpu": int(hparams.n_gpu) if hasattr(hparams, 'n_gpu') else None
+                    },
+                    "additional_metadata": self.training_metadata,
+                    "checkpoints": []
+                }
+
+                # 데이터셋 통계 정보 추가 (모델에 따라 다를 수 있음)
+                try:
+                    if hasattr(trainer.lightning_module, 'train_dataset'):
+                        train_size = len(trainer.lightning_module.train_dataset.samples)
+                        full_metadata["dataset_info"] = full_metadata.get("dataset_info", {})
+                        full_metadata["dataset_info"]["train_dataset_size"] = train_size
+
+                    if hasattr(trainer.lightning_module, 'valid_dataset'):
+                        valid_size = len(trainer.lightning_module.valid_dataset.samples)
+                        full_metadata["dataset_info"] = full_metadata.get("dataset_info", {})
+                        full_metadata["dataset_info"]["validation_dataset_size"] = valid_size
+
+                    # 클래스 분포 정보
+                    if hasattr(trainer.lightning_module, 'class_weights'):
+                        class_weights = trainer.lightning_module.class_weights.cpu().numpy().tolist()
+                        full_metadata["dataset_info"] = full_metadata.get("dataset_info", {})
+                        full_metadata["dataset_info"]["class_weights"] = class_weights
+                except Exception as e:
+                    full_metadata["dataset_info"] = full_metadata.get("dataset_info", {})
+                    full_metadata["dataset_info"]["statistics_error"] = str(e)
+
+            # 체크포인트 리스트 업데이트
+            full_metadata["checkpoints"] = self.checkpoints_history
+            full_metadata["training_info"]["last_updated"] = current_time
+            full_metadata["training_info"]["total_checkpoints_saved"] = len(self.checkpoints_history)
+
+            # 최고 성능 체크포인트 정보 추가
+            if self.checkpoints_history:
+                best_checkpoint = max(self.checkpoints_history, key=lambda x: x['val_macro_accuracy'])
+                full_metadata["best_checkpoint"] = best_checkpoint
+
+            # JSON 파일로 저장
+            with open(self.unified_metadata_filepath, 'w', encoding='utf-8') as f:
+                json.dump(full_metadata, f, indent=2, ensure_ascii=False)
+
+            if is_rank_zero():
+                print(f"학습 메타데이터 업데이트됨: {self.unified_metadata_filepath}")
