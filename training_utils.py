@@ -166,17 +166,17 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
             # 결과 수집 (trainer.logged_metrics에서 가져옴)
             if test_results and len(test_results) > 0:
                 metrics = test_results[0]
-                macro_acc = metrics.get('test/macro_accuracy', 0.0)
-                micro_acc = metrics.get('test/accuracy', 0.0)
-                macro_f1 = metrics.get('test/macro_f1', 0.0)
-                micro_f1 = metrics.get('test/micro_f1', 0.0)
+                macro_acc = metrics.get('test_macro_acc', 0.0)
+                micro_acc = metrics.get('test_micro_acc', 0.0)
+                macro_f1 = metrics.get('test_macro_f1', 0.0)
+                micro_f1 = metrics.get('test_micro_f1', 0.0)
 
                 results_summary.append({
                     'checkpoint': ckpt_name,
-                    'macro_accuracy': macro_acc,
-                    'micro_accuracy': micro_acc,
-                    'macro_f1': macro_f1,
-                    'micro_f1': micro_f1
+                    'test_macro_acc': macro_acc,
+                    'test_micro_acc': micro_acc,
+                    'test_macro_f1': macro_f1,
+                    'test_micro_f1': micro_f1
                 })
 
                 print(f"✅ Macro Accuracy: {macro_acc:.4f}")
@@ -199,19 +199,19 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
         # DataFrame으로 정리하여 출력
         df = pd.DataFrame(results_summary)
 
-        print("\n🏆 성능 순위 (Macro Accuracy 기준):")
-        df_sorted = df.sort_values('macro_accuracy', ascending=False)
+        print("\n🏆 성능 순위 (Test Macro Accuracy 기준):")
+        df_sorted = df.sort_values('test_macro_acc', ascending=False)
         for idx, row in df_sorted.iterrows():
             rank = list(df_sorted.index).index(idx) + 1
             print(f"  {rank}위. {row['checkpoint']}")
-            print(f"      Macro Acc: {row['macro_accuracy']:.4f}, Micro Acc: {row['micro_accuracy']:.4f}")
-            print(f"      Macro F1: {row['macro_f1']:.4f}, Micro F1: {row['micro_f1']:.4f}")
+            print(f"      Test Macro Acc: {row['test_macro_acc']:.4f}, Test Micro Acc: {row['test_micro_acc']:.4f}")
+            print(f"      Test Macro F1: {row['test_macro_f1']:.4f}, Test Micro F1: {row['test_micro_f1']:.4f}")
 
         # 최고 성능 체크포인트 정보
         best_checkpoint = df_sorted.iloc[0]
         print(f"\n🥇 최고 성능 체크포인트: {best_checkpoint['checkpoint']}")
-        print(f"   Macro Accuracy: {best_checkpoint['macro_accuracy']:.4f}")
-        print(f"   Micro Accuracy: {best_checkpoint['micro_accuracy']:.4f}")
+        print(f"   Test Macro Accuracy: {best_checkpoint['test_macro_acc']:.4f}")
+        print(f"   Test Micro Accuracy: {best_checkpoint['test_micro_acc']:.4f}")
 
         # CSV로 결과 저장
         summary_path = os.path.join(os.path.dirname(checkpoint_files[0]), "checkpoint_performance_summary.csv")
@@ -369,17 +369,21 @@ class DetailedModelCheckpoint(ModelCheckpoint):
 
             # 검증 지표들 수집
             logged_metrics = trainer.logged_metrics
-            val_metrics = {k: float(v) for k, v in logged_metrics.items() if k.startswith('val/')}
 
-            # 현재 체크포인트 정보
+            # 현재 체크포인트 정보 (logged_metrics에서 직접 접근)
             checkpoint_info = {
                 "checkpoint_file": os.path.basename(filepath),
                 "saved_at": current_time,
                 "epoch": current_epoch,
-                "val_macro_accuracy": val_metrics.get('val/macro_accuracy', 0.0),
-                "val_micro_accuracy": val_metrics.get('val/accuracy', 0.0),
-                "val_macro_f1": val_metrics.get('val/macro_f1', 0.0),
-                "val_loss": val_metrics.get('val/loss', 0.0)
+                "train_macro_acc": float(logged_metrics.get('train_macro_acc', 0.0)),
+                "train_micro_acc": float(logged_metrics.get('train_micro_acc', 0.0)),
+                "train_macro_f1": float(logged_metrics.get('train_macro_f1', 0.0)),
+                "train_micro_f1": float(logged_metrics.get('train_micro_f1', 0.0)),
+                "val_macro_acc": float(logged_metrics.get('val_macro_acc', 0.0)),
+                "val_micro_acc": float(logged_metrics.get('val_micro_acc', 0.0)),
+                "val_macro_f1": float(logged_metrics.get('val_macro_f1', 0.0)),
+                "val_micro_f1": float(logged_metrics.get('val_micro_f1', 0.0)),
+                "val_loss": float(logged_metrics.get('val_loss', 0.0)),
             }
 
             # 체크포인트 히스토리에 추가
@@ -438,7 +442,7 @@ class DetailedModelCheckpoint(ModelCheckpoint):
 
             # 최고 성능 체크포인트 정보 추가
             if self.checkpoints_history:
-                best_checkpoint = max(self.checkpoints_history, key=lambda x: x['val_macro_accuracy'])
+                best_checkpoint = max(self.checkpoints_history, key=lambda x: x['val_macro_acc'])
                 full_metadata["best_checkpoint"] = best_checkpoint
 
             # JSON 파일로 저장

@@ -100,14 +100,14 @@ class BaseWhisperModel(pl.LightningModule):
 
         # TorchMetrics 설정
         metrics = torchmetrics.MetricCollection({
-            'accuracy': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='micro'),
-            'macro_accuracy': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='macro'),
+            'micro_acc': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='micro'),
+            'macro_acc': torchmetrics.Accuracy(task="multiclass", num_classes=self.n_classes, average='macro'),
             'macro_f1': torchmetrics.F1Score(task="multiclass", num_classes=self.n_classes, average='macro'),
             'micro_f1': torchmetrics.F1Score(task="multiclass", num_classes=self.n_classes, average='micro')
         })
-        self.train_metrics = metrics.clone(prefix='train/')
-        self.val_metrics = metrics.clone(prefix='val/')
-        self.test_metrics = metrics.clone(prefix='test/')
+        self.train_metrics = metrics.clone(prefix='train_')
+        self.val_metrics = metrics.clone(prefix='val_')
+        self.test_metrics = metrics.clone(prefix='test_')
         self.macro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='macro')
         self.micro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='micro')
 
@@ -168,16 +168,18 @@ class BaseWhisperModel(pl.LightningModule):
 
     def training_step(self, batch, batch_idx):
         loss, y, preds = self._shared_step(batch)
-        self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True)
+        self.log("train_loss", loss, on_step=True, on_epoch=True, prog_bar=True)
         self.train_metrics.update(preds, y)
         return loss
 
     def on_train_epoch_end(self):
         self.log_dict(self.train_metrics.compute(), on_step=False, on_epoch=True, sync_dist=True)
+        # train_loss_epoch를 명시적으로 로깅 (DDP 호환성을 위해)
+        self.train_metrics.reset()
 
     def validation_step(self, batch, batch_idx):
         loss, y, preds = self._shared_step(batch)
-        self.log("val/loss", loss, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        self.log("val_loss", loss, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
         self.val_metrics.update(preds, y)
         self.validation_step_outputs.append({"y": y, "preds": preds})
         return {"val_loss": loss, "y": y, "preds": preds}
@@ -187,8 +189,12 @@ class BaseWhisperModel(pl.LightningModule):
 
         all_y = torch.cat([x["y"] for x in self.validation_step_outputs])
         all_preds = torch.cat([x["preds"] for x in self.validation_step_outputs])
-        self.log("val/macro_acc", self.macro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
-        self.log("val/micro_acc", self.micro_avg_metric(all_preds, all_y), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        macro_acc_value = self.macro_avg_metric(all_preds, all_y)
+        micro_acc_value = self.micro_avg_metric(all_preds, all_y)
+
+        # val_ 형태로 통일된 네이밍
+        self.log("val_macro_acc", macro_acc_value, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        self.log("val_micro_acc", micro_acc_value, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
         self.validation_step_outputs.clear()
 
     def test_step(self, batch, batch_idx):
