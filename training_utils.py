@@ -111,11 +111,21 @@ def find_checkpoints_in_directory(checkpoint_dir):
     # 파일명에서 성능 지표 추출하여 정렬 (높은 성능부터)
     def extract_performance(filepath):
         filename = os.path.basename(filepath)
-        # 정규식으로 성능 지표 추출: model_task_epoch_accuracy.ckpt 형태
+        # 정규식으로 성능 지표 추출
+        # 새로운 형식: model-epoch=00-val_macro_acc=0.7872.ckpt
+        # 이전 형식: model_task_epoch_accuracy.ckpt
         import re
+
+        # 새로운 형식 먼저 시도
+        match = re.search(r'val_macro_acc=([0-9.]+)\.ckpt$', filename)
+        if match:
+            return float(match.group(1))
+
+        # 이전 형식 시도
         match = re.search(r'_(\d+)_([0-9.]+)\.ckpt$', filename)
         if match:
-            return float(match.group(2))  # validation accuracy
+            return float(match.group(2))
+
         return 0.0
 
     # 성능 기준으로 내림차순 정렬

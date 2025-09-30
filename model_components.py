@@ -242,6 +242,14 @@ class BaseWhisperModel(pl.LightningModule):
         macro_acc = self.macro_avg_metric(all_preds, all_y)
         micro_acc = self.micro_avg_metric(all_preds, all_y)
 
+        # 성능 지표 출력 (프로젝트 규칙 #5)
+        print(f"\n{'='*60}")
+        print(f"📊 테스트 성능 평가")
+        print(f"{'='*60}")
+        print(f"Macro Accuracy: {macro_acc:.4f}")
+        print(f"Micro Accuracy: {micro_acc:.4f}")
+        print(f"{'='*60}\n")
+
         # Confusion Matrix 계산 및 저장 (test_all_checkpoints에서 사용)
         from sklearn.metrics import confusion_matrix
         confusion_mat = confusion_matrix(true_y, pred_y)
