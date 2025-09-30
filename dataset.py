@@ -515,26 +515,28 @@ class SpeakerLevelParagraphDataset(Dataset):
 
 class MultiTaskFusionDataset(Dataset):
     """
-    Multi-Task Fusion 데이터셋 (Paragraph + DDK)
-    화자별로 Paragraph 세그먼트와 DDK 4개 태스크를 하나의 샘플로 제공
+    Multi-Task Fusion 데이터셋 (Paragraph + DDK + MPT)
+    화자별로 Paragraph 세그먼트, DDK 4개 태스크, MPT 3개 태스크를 하나의 샘플로 제공
     """
     def __init__(self, paragraph_json, complete_files_json, metadata_path, base_audio_path,
-                 max_segments=None, ddk_task_codes=['002', '003', '004', '005']):
+                 max_segments=None, ddk_task_codes=['002', '003', '004', '005'],
+                 mpt_task_codes=['001', '007', '008']):
         """
         paragraph_json: Paragraph 세그먼트 JSON 파일 경로
-        complete_files_json: DDK complete_files JSON 파일 경로
+        complete_files_json: complete_files JSON 파일 경로 (DDK + MPT 포함)
         metadata_path: 화자 메타데이터 JSON 파일 경로
         base_audio_path: 오디오 파일 베이스 경로
         max_segments: Paragraph 세그먼트 최대 개수 (None이면 모두 사용)
         ddk_task_codes: 사용할 DDK 태스크 코드 리스트
+        mpt_task_codes: 사용할 MPT 태스크 코드 리스트
         """
         # Paragraph 세그먼트 데이터 로드
         with open(paragraph_json, 'r', encoding='utf-8') as f:
             self.paragraph_data = json.load(f)
 
-        # DDK complete_files 데이터 로드
+        # complete_files 데이터 로드 (DDK + MPT 포함)
         with open(complete_files_json, 'r', encoding='utf-8') as f:
-            ddk_data = json.load(f)
+            complete_data = json.load(f)
 
         # 메타데이터 로드
         with open(metadata_path, 'r', encoding='utf-8') as f:
@@ -543,6 +545,7 @@ class MultiTaskFusionDataset(Dataset):
         self.base_audio_path = base_audio_path
         self.max_segments = max_segments
         self.ddk_task_codes = ddk_task_codes
+        self.mpt_task_codes = mpt_task_codes
 
         # Paragraph 세그먼트는 split/006_segments 안에 있음
         self.paragraph_segments_base = os.path.join(base_audio_path, "split", "006_segments")
@@ -551,20 +554,36 @@ class MultiTaskFusionDataset(Dataset):
         speaker_ddk_data = {}
         for task_code in ddk_task_codes:
             task_key = f"task_{task_code}"
-            if task_key in ddk_data['by_task']:
-                for file_info in ddk_data['by_task'][task_key]['files']:
+            if task_key in complete_data['by_task']:
+                for file_info in complete_data['by_task'][task_key]['files']:
                     speaker_id = file_info['speaker_id']
                     if speaker_id not in speaker_ddk_data:
                         speaker_ddk_data[speaker_id] = {}
                     speaker_ddk_data[speaker_id][task_code] = file_info
 
-        # Paragraph와 DDK 모두 있는 화자만 샘플로 추가
+        # MPT 태스크별 화자 데이터 수집
+        speaker_mpt_data = {}
+        for task_code in mpt_task_codes:
+            task_key = f"task_{task_code}"
+            if task_key in complete_data['by_task']:
+                for file_info in complete_data['by_task'][task_key]['files']:
+                    speaker_id = file_info['speaker_id']
+                    if speaker_id not in speaker_mpt_data:
+                        speaker_mpt_data[speaker_id] = {}
+                    speaker_mpt_data[speaker_id][task_code] = file_info
+
+        # Paragraph, DDK, MPT 모두 있는 화자만 샘플로 추가
         self.samples = []
         for speaker_id, paragraph_segments in self.paragraph_data['speaker'].items():
-            # Paragraph와 DDK 모두 있고, 모든 DDK 태스크가 있는 경우만
-            if speaker_id in self.metadata and speaker_id in speaker_ddk_data:
+            # Paragraph, DDK, MPT 모두 있고, 모든 태스크가 있는 경우만
+            if (speaker_id in self.metadata and
+                speaker_id in speaker_ddk_data and
+                speaker_id in speaker_mpt_data):
                 ddk_tasks = speaker_ddk_data[speaker_id]
-                if len(ddk_tasks) == len(ddk_task_codes):  # 모든 DDK 태스크가 있는 경우
+                mpt_tasks = speaker_mpt_data[speaker_id]
+
+                if (len(ddk_tasks) == len(ddk_task_codes) and
+                    len(mpt_tasks) == len(mpt_task_codes)):  # 모든 태스크가 있는 경우
                     severity = self.metadata[speaker_id]['severity']
 
                     # max_segments 적용
@@ -582,6 +601,11 @@ class MultiTaskFusionDataset(Dataset):
                         audio_path = os.path.join(base_audio_path, ddk_tasks[task_code]['wav'])
                         sample[f'ddk_task_{task_code}_path'] = audio_path
 
+                    # MPT 태스크별 파일 경로 추가
+                    for task_code in mpt_task_codes:
+                        audio_path = os.path.join(base_audio_path, mpt_tasks[task_code]['wav'])
+                        sample[f'mpt_task_{task_code}_path'] = audio_path
+
                     self.samples.append(sample)
 
         # DDP 환경에서는 rank 0에서만 출력
@@ -598,12 +622,14 @@ class MultiTaskFusionDataset(Dataset):
             total_paragraph_segments = sum(len(s['paragraph_segments']) for s in self.samples)
             avg_segments = total_paragraph_segments / len(self.samples) if len(self.samples) > 0 else 0
 
-            print(f"[{dataset_type} Dataset] Multi-Task Fusion (Paragraph + DDK)")
-            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} speakers with both Paragraph and DDK data")
+            print(f"[{dataset_type} Dataset] Multi-Task Fusion (Paragraph + DDK + MPT)")
+            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} speakers with Paragraph, DDK, and MPT data")
             print(f"[{dataset_type} Dataset] Total paragraph segments: {total_paragraph_segments}")
             print(f"[{dataset_type} Dataset] Average paragraph segments per speaker: {avg_segments:.2f}")
             if self.max_segments:
                 print(f"[{dataset_type} Dataset] Maximum paragraph segments per speaker: {self.max_segments}")
+            print(f"[{dataset_type} Dataset] DDK tasks: {ddk_task_codes}")
+            print(f"[{dataset_type} Dataset] MPT tasks: {mpt_task_codes}")
 
             # 심각도 분포 출력
             severity_counts = {}
@@ -637,14 +663,23 @@ class MultiTaskFusionDataset(Dataset):
             audio = prepare_data(audio_path, pad_size=15)
             ddk_audios.append(audio)
 
+        # MPT 태스크 로드
+        mpt_audios = []
+        for task_code in self.mpt_task_codes:
+            audio_path = sample[f'mpt_task_{task_code}_path']
+            audio = prepare_data(audio_path, pad_size=15)
+            mpt_audios.append(audio)
+
         # 라벨
         label = torch.tensor(sample['severity'], dtype=torch.long)
 
-        # Paragraph는 리스트로, DDK는 텐서로 반환
+        # Paragraph는 리스트로, DDK와 MPT는 텐서로 반환
         # DDK: [4, T] 형태
+        # MPT: [3, T] 형태
         ddk_audios_tensor = torch.stack(ddk_audios, dim=0)
+        mpt_audios_tensor = torch.stack(mpt_audios, dim=0)
 
-        return paragraph_audios, ddk_audios_tensor, label, sample['speaker_id']
+        return paragraph_audios, ddk_audios_tensor, mpt_audios_tensor, label, sample['speaker_id']
 
 
 class MPTFusionDataset(Dataset):
