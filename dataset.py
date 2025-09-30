@@ -49,12 +49,12 @@ class DDKDataset(Dataset):
         self.task_005_paths = df['005_path'].to_list()
         # self.labels = df['severity'].to_list()
         # features, label 분리
-        
+
         self.y = df['severity'].values     # (N,)
-        
+
         # torch 텐서로 변환 (float형, long형 등 선택)
         # 보통 회귀라면 float, 분류라면 int/long
-        
+
         # 분류 예시: 라벨이 int인 경우 long으로 변환
         # 회귀라면 float로 유지
         self.y = torch.tensor(self.y, dtype=torch.long)
@@ -65,7 +65,7 @@ class DDKDataset(Dataset):
 
     def __getitem__(self, idx):
         # idx 번째 샘플
-        
+
         task_002_path = self.task_002_paths[idx]
         task_003_path = self.task_003_paths[idx]
         task_004_path = self.task_004_paths[idx]
@@ -335,3 +335,93 @@ class ParagraphDataset(Dataset):
         label = torch.tensor(sample['severity'], dtype=torch.long)
 
         return audio, label
+
+
+class SpeakerLevelParagraphDataset(Dataset):
+    """
+    화자 단위 문단읽기 데이터셋 (Late Fusion용)
+    화자별로 여러 세그먼트를 하나의 샘플로 제공
+    """
+    def __init__(self, json_path, metadata_path, base_audio_path, max_segments=None):
+        """
+        json_path: 분할된 세그먼트 JSON 파일 경로
+        metadata_path: 화자 메타데이터 JSON 파일 경로
+        base_audio_path: 오디오 파일 베이스 경로
+        max_segments: 화자당 최대 세그먼트 수 (None이면 모두 사용)
+        """
+        # 세그먼트 데이터 로드
+        with open(json_path, 'r', encoding='utf-8') as f:
+            self.segment_data = json.load(f)
+
+        # 메타데이터 로드
+        with open(metadata_path, 'r', encoding='utf-8') as f:
+            self.metadata = json.load(f)
+
+        self.base_audio_path = base_audio_path
+        self.max_segments = max_segments
+
+        # 화자별로 샘플 구성
+        self.samples = []
+        for speaker_id, segments in self.segment_data['speaker'].items():
+            if speaker_id in self.metadata:
+                severity = self.metadata[speaker_id]['severity']
+
+                # max_segments 적용
+                if self.max_segments is not None:
+                    segments = segments[:self.max_segments]
+
+                self.samples.append({
+                    'speaker_id': speaker_id,
+                    'segments': segments,
+                    'severity': severity
+                })
+
+        # DDP 환경에서는 rank 0에서만 출력
+        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
+            # 데이터셋 종류 확인
+            dataset_type = "Unknown"
+            if "train" in json_path:
+                dataset_type = "Training"
+            elif "valid" in json_path:
+                dataset_type = "Validation"
+            elif "test" in json_path:
+                dataset_type = "Test"
+
+            total_segments = sum(len(s['segments']) for s in self.samples)
+            avg_segments = total_segments / len(self.samples) if len(self.samples) > 0 else 0
+
+            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} speakers with {total_segments} total segments")
+            print(f"[{dataset_type} Dataset] Average segments per speaker: {avg_segments:.2f}")
+            if self.max_segments:
+                print(f"[{dataset_type} Dataset] Maximum segments per speaker: {self.max_segments}")
+
+            # 심각도 분포 출력
+            severity_counts = {}
+            for sample in self.samples:
+                severity = sample['severity']
+                severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
+            print(f"[{dataset_type} Dataset] Severity distribution:")
+            for severity_code, count in sorted(severity_counts.items()):
+                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
+                print(f"  {severity_code}({severity_name}): {count} speakers")
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        sample = self.samples[idx]
+
+        # 화자의 모든 세그먼트 로드
+        segment_audios = []
+        for segment in sample['segments']:
+            audio_path = os.path.join(self.base_audio_path, segment['wav_file'])
+            audio = prepare_data(audio_path, pad_size=15)
+            segment_audios.append(audio)
+
+        # 라벨
+        label = torch.tensor(sample['severity'], dtype=torch.long)
+
+        # 세그먼트들을 리스트로 반환 (collate_fn에서 패딩 처리)
+        return segment_audios, label, sample['speaker_id']

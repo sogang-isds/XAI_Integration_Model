@@ -50,6 +50,52 @@ class WhisperPostProcessLayer(nn.Module):
         return pooled
 
 
+class AttentionPooling(nn.Module):
+    """
+    세그먼트 임베딩들을 Attention 메커니즘으로 통합하는 레이어
+    각 세그먼트의 중요도를 학습하여 가중 평균을 계산
+    """
+
+    def __init__(self, input_dim, hidden_dim=128):
+        super(AttentionPooling, self).__init__()
+
+        # Attention score 계산을 위한 레이어
+        self.attention_layer = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, 1)
+        )
+
+    def forward(self, embeddings, lengths=None):
+        """
+        Args:
+            embeddings: 세그먼트 임베딩, shape (B, N, D)
+                       B: batch size, N: 세그먼트 수, D: 임베딩 차원
+            lengths: 각 샘플의 실제 세그먼트 수, shape (B,)
+        Returns:
+            pooled: Attention pooled features, shape (B, D)
+            attention_weights: Attention 가중치, shape (B, N)
+        """
+        # Attention scores 계산: (B, N, D) -> (B, N, 1) -> (B, N)
+        attention_scores = self.attention_layer(embeddings).squeeze(-1)
+
+        # 패딩된 부분을 마스킹 (길이가 제공된 경우)
+        if lengths is not None:
+            # 마스크 생성: (B, N)
+            batch_size, max_len = attention_scores.size()
+            mask = torch.arange(max_len, device=embeddings.device).unsqueeze(0) < lengths.unsqueeze(1)
+            # 패딩 부분에 매우 작은 값 할당 (float16 호환: -65504가 최소값)
+            attention_scores = attention_scores.masked_fill(~mask, -1e4)
+
+        # Softmax로 정규화: (B, N)
+        attention_weights = torch.softmax(attention_scores, dim=1)
+
+        # 가중 평균: (B, N, 1) * (B, N, D) -> (B, D)
+        pooled = torch.sum(attention_weights.unsqueeze(-1) * embeddings, dim=1)
+
+        return pooled, attention_weights
+
+
 class BaseWhisperModel(pl.LightningModule):
     """
     Whisper 기반 모델의 기본 클래스
@@ -323,6 +369,61 @@ class BaseWhisperModel(pl.LightningModule):
             print("경고: 체크포인트 경로를 찾을 수 없습니다. 기본값을 사용합니다.")
 
         return ckpt_path
+
+    def load_pretrained_weights(self, ckpt_path, freeze_encoder=True):
+        """
+        사전학습된 Single File 모델에서 Whisper Encoder 가중치를 로드
+
+        Args:
+            ckpt_path: 사전학습된 체크포인트 경로
+            freeze_encoder: True이면 Encoder 파라미터 동결
+        """
+        if is_rank_zero():
+            print(f"\n{'='*60}")
+            print(f"🔄 사전학습된 모델 로딩 중...")
+            print(f"{'='*60}")
+            print(f"체크포인트 경로: {ckpt_path}")
+
+        # 체크포인트 로드
+        checkpoint = torch.load(ckpt_path, map_location='cpu')
+        state_dict = checkpoint['state_dict']
+
+        # Whisper Encoder + Post-processing layer 가중치만 추출
+        pretrained_weights = {}
+        for key, value in state_dict.items():
+            # whisper_model.encoder, post_whisper_layer 가중치만 로드
+            if key.startswith('whisper_model.encoder.') or key.startswith('post_whisper_layer.'):
+                pretrained_weights[key] = value
+
+        # 현재 모델에 가중치 로드
+        missing_keys, unexpected_keys = self.load_state_dict(pretrained_weights, strict=False)
+
+        if is_rank_zero():
+            print(f"\n✅ 사전학습 가중치 로딩 완료")
+            print(f"   - 로딩된 파라미터: {len(pretrained_weights)} 개")
+            print(f"   - Whisper Encoder: {sum(1 for k in pretrained_weights if 'encoder' in k)} 개")
+            print(f"   - Post-processing Layer: {sum(1 for k in pretrained_weights if 'post_whisper_layer' in k)} 개")
+
+            if freeze_encoder:
+                print(f"\n🔒 Whisper Encoder 파라미터 동결")
+                # Encoder 동결
+                for name, param in self.whisper_model.encoder.named_parameters():
+                    param.requires_grad = False
+
+                # Post-processing layer도 동결
+                for name, param in self.post_whisper_layer.named_parameters():
+                    param.requires_grad = False
+
+                # 학습 가능한 파라미터 수 출력
+                trainable_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
+                total_params = sum(p.numel() for p in self.parameters())
+                print(f"\n📊 모델 파라미터 통계:")
+                print(f"   - 전체 파라미터: {total_params:,}")
+                print(f"   - 학습 가능 파라미터: {trainable_params:,} ({100*trainable_params/total_params:.2f}%)")
+            else:
+                print(f"\n🔓 Whisper Encoder 파라미터 학습 가능 (Fine-tuning)")
+
+            print(f"{'='*60}\n")
 
     def configure_optimizers(self):
         return torch.optim.Adam(self.parameters(), lr=self.lr)
