@@ -15,6 +15,7 @@ from sklearn.utils.class_weight import compute_class_weight
 import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
+import pandas as pd
 
 from dataset import ParagraphDataset
 from common import AUDIO_DATA_HOME
@@ -222,7 +223,12 @@ class ParagraphWhisperModel(pl.LightningModule):
     def test_step(self, batch, batch_idx):
         loss, y, preds = self._shared_step(batch)
         self.test_metrics.update(preds, y)
-        self.test_step_outputs.append({"y": y, "preds": preds})
+
+        # 파일명 정보 가져오기
+        sample = self.test_dataset.samples[batch_idx]
+        wav_file = sample['segment']['wav_file']
+
+        self.test_step_outputs.append({"y": y, "preds": preds, "wav_file": wav_file})
         return {"test_loss": loss, "y": y, "preds": preds}
 
     def on_test_epoch_end(self):
@@ -230,6 +236,7 @@ class ParagraphWhisperModel(pl.LightningModule):
 
         all_y = torch.cat([x["y"] for x in self.test_step_outputs])
         all_preds = torch.cat([x["preds"] for x in self.test_step_outputs])
+        all_wav_files = [x["wav_file"] for x in self.test_step_outputs]
 
         true_y = all_y.detach().cpu().numpy()
         pred_y = all_preds.detach().cpu().numpy()
@@ -272,10 +279,10 @@ class ParagraphWhisperModel(pl.LightningModule):
         task_name = "paragraph"  # 문단읽기 태스크 (006)
 
         # 체크포인트 경로에서 에포크와 성능 정보 추출
-        ckpt_info = "unknown"
+        ckpt_path = None
         if hasattr(self, 'trainer') and hasattr(self.trainer, 'ckpt_path') and self.trainer.ckpt_path:
             ckpt_path = self.trainer.ckpt_path
-        elif 'ckpt_path' in self.hparams and self.hparams.ckpt_path:
+        elif hasattr(self.hparams, 'ckpt_path') and self.hparams.ckpt_path:
             ckpt_path = self.hparams.ckpt_path
         else:
             # args에서 체크포인트 경로 가져오기
@@ -284,23 +291,30 @@ class ParagraphWhisperModel(pl.LightningModule):
                 if arg == '--ckpt_path' and i + 1 < len(sys.argv):
                     ckpt_path = sys.argv[i + 1]
                     break
-            else:
-                ckpt_path = None
+
+        # 파일명 정보 추출
+        epoch_str = "unknown"
+        ckpt_info = "unknown"
 
         if ckpt_path:
-            # 체크포인트 파일명에서 정보 추출: "paragraph_whisper_epoch=XX_val/macro_accuracy=Y.YYYY.ckpt"
             import re
-            epoch_match = re.search(r'epoch=(\d+)', ckpt_path)
-            acc_match = re.search(r'macro_accuracy=([0-9.]+)', ckpt_path)
+            ckpt_filename = os.path.basename(ckpt_path)
+            print(f"사용된 체크포인트 파일: {ckpt_filename}")
 
-            if epoch_match and acc_match:
-                epoch = epoch_match.group(1)
-                accuracy = acc_match.group(1)
-                ckpt_info = f"epoch{epoch}_acc{accuracy}"
+            # 실제 파일명 패턴에 맞는 정규식: paragraph_whisper_49_0.8017.ckpt
+            match = re.search(r'paragraph_whisper_(\d+)_([0-9.]+)\.ckpt', ckpt_filename)
+
+            if match:
+                epoch_str = match.group(1)
+                accuracy = match.group(2)
+                ckpt_info = f"epoch{epoch_str}_acc{accuracy.replace('.', '')}"
+                print(f"추출된 정보 - Epoch: {epoch_str}, Validation Accuracy: {accuracy}")
             else:
                 # 대체 방법: 파일명에서 직접 추출
-                ckpt_filename = os.path.basename(ckpt_path)
-                ckpt_info = ckpt_filename.replace('.ckpt', '').replace('=', '').replace('/', '_').replace('.', '')
+                ckpt_info = ckpt_filename.replace('.ckpt', '').replace('paragraph_whisper_', '')
+                print(f"정규식 매칭 실패 - 파일명에서 직접 추출: {ckpt_info}")
+        else:
+            print("경고: 체크포인트 경로를 찾을 수 없어 epoch 정보를 알 수 없습니다")
 
         # 폴더 생성 및 파일명 구성
         save_dir = f"test_cm/{task_name}"
@@ -312,6 +326,28 @@ class ParagraphWhisperModel(pl.LightningModule):
         plt.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f"\n--- Confusion Matrix 저장됨: {save_path} ---")
         plt.show()
+
+        # 예측 결과를 CSV로 저장
+        csv_filename = f"test_predictions_{ckpt_info}.csv"
+        csv_save_path = os.path.join(save_dir, csv_filename)
+
+        # DataFrame 생성
+        results_df = pd.DataFrame({
+            'wav_file': all_wav_files,
+            'true_label': true_y,
+            'predicted_label': pred_y
+        })
+
+        # CSV로 저장
+        results_df.to_csv(csv_save_path, index=False, encoding='utf-8')
+
+        print(f"--- 예측 결과 저장됨: {csv_save_path} ---")
+        if epoch_str != "unknown":
+            print(f"--- 사용된 체크포인트: Epoch {epoch_str} ---")
+
+        # 간단한 통계 출력
+        print(f"총 테스트 샘플 수: {len(results_df)}")
+        print(f"정확히 예측된 샘플 수: {(results_df['true_label'] == results_df['predicted_label']).sum()}")
 
         self.test_step_outputs.clear()
 
