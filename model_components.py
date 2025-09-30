@@ -79,50 +79,12 @@ class BaseWhisperModel(pl.LightningModule):
         self.feature_extractor = WhisperFeatureExtractor.from_pretrained("openai/whisper-small")
         whisper_hidden_size = self.whisper_model.config.d_model
 
-        # model_architecture에 따라 필요한 레이어만 생성
-        model_arch = getattr(self.hparams, 'model_architecture', 'whisper_small')
-
-        if 'ddk' in model_arch:
-            # DDK 융합 모델: 4개 태스크용 후처리 레이어
-            self.post_whisper_layer_002 = WhisperPostProcessLayer(
-                input_dim=whisper_hidden_size,
-                output_dim=256,
-                dropout_rate=0.3
-            )
-            self.post_whisper_layer_003 = WhisperPostProcessLayer(
-                input_dim=whisper_hidden_size,
-                output_dim=256,
-                dropout_rate=0.3
-            )
-            self.post_whisper_layer_004 = WhisperPostProcessLayer(
-                input_dim=whisper_hidden_size,
-                output_dim=256,
-                dropout_rate=0.3
-            )
-            self.post_whisper_layer_005 = WhisperPostProcessLayer(
-                input_dim=whisper_hidden_size,
-                output_dim=256,
-                dropout_rate=0.3
-            )
-
-            # DDK 융합 레이어
-            self.fusion_layer = nn.Sequential(
-                nn.Linear(256 * 4, 512),
-                nn.LayerNorm(512),
-                nn.ReLU(),
-                nn.Dropout(p=0.3),
-                nn.Linear(512, 256),
-                nn.LayerNorm(256),
-                nn.ReLU(),
-                nn.Dropout(p=0.3)
-            )
-        else:
-            # 단일 파일 모델: 단일 후처리 레이어만
-            self.post_whisper_layer = WhisperPostProcessLayer(
-                input_dim=whisper_hidden_size,
-                output_dim=256,
-                dropout_rate=0.3
-            )
+        # 단일 후처리 레이어 (모든 모델에서 공통 사용)
+        self.post_whisper_layer = WhisperPostProcessLayer(
+            input_dim=whisper_hidden_size,
+            output_dim=256,
+            dropout_rate=0.3
+        )
 
         # 분류기 (LayerNorm 사용으로 DDP 호환성 향상)
         self.classifier = nn.Sequential(
