@@ -224,17 +224,45 @@ class BaseWhisperModel(pl.LightningModule):
         true_y = all_y.detach().cpu().numpy()
         pred_y = all_preds.detach().cpu().numpy()
 
-        macro_acc = self.macro_avg_metric(all_preds, all_y)
-        micro_acc = self.micro_avg_metric(all_preds, all_y)
-
         # DDP 환경에서는 rank 0에서만 모든 출력, 시각화, 저장 실행
         if not is_rank_zero():
             # rank 0이 아닌 경우 종료
             self.test_step_outputs.clear()
             return
 
+        # 디버깅 정보 출력
+        print(f"테스트 단계에서 처리된 총 샘플 수: {len(true_y)}")
+        print(f"테스트 단계 클래스별 분포:")
+        import numpy as np
+        unique, counts = np.unique(true_y, return_counts=True)
+        for cls, count in zip(unique, counts):
+            cls_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+            print(f"  {cls}({cls_names[cls]}): {count} samples")
+
+        macro_acc = self.macro_avg_metric(all_preds, all_y)
+        micro_acc = self.micro_avg_metric(all_preds, all_y)
+
+        # Confusion Matrix 계산 및 저장 (test_all_checkpoints에서 사용)
+        from sklearn.metrics import confusion_matrix
+        confusion_mat = confusion_matrix(true_y, pred_y)
+
+        # 모델에 confusion matrix 정보 저장
+        self.last_test_confusion_matrix = confusion_mat
+        self.last_test_true_y = true_y
+        self.last_test_pred_y = pred_y
+
         # 체크포인트 경로 추출
         ckpt_path = self.get_checkpoint_path()
+
+        # experiment_id 추출 - 체크포인트 경로에서 가져오기
+        experiment_id = getattr(self.hparams, 'experiment_id', None)
+        if experiment_id is None and ckpt_path:
+            # 체크포인트 경로에서 experiment_id 추출
+            # 예: checkpoints/single_task/paragraph/ddp_test1/exp_20250930_173024/file.ckpt
+            import os
+            ckpt_dir = os.path.dirname(ckpt_path)
+            experiment_id = os.path.basename(ckpt_dir)
+            print(f"체크포인트 경로에서 추출된 experiment_id: {experiment_id}")
 
         # 결과 저장
         save_test_results(
@@ -246,7 +274,7 @@ class BaseWhisperModel(pl.LightningModule):
             task_code=getattr(self.hparams, 'task_code', '006'),
             is_multi_task=getattr(self.hparams, 'is_multi_task', False),
             model_architecture=getattr(self.hparams, 'model_architecture', 'whisper'),
-            experiment_id=getattr(self.hparams, 'experiment_id', 'unknown_exp'),
+            experiment_id=experiment_id,
             ckpt_path=ckpt_path
         )
 
@@ -255,17 +283,30 @@ class BaseWhisperModel(pl.LightningModule):
     def get_checkpoint_path(self):
         """체크포인트 경로를 가져오는 메서드"""
         ckpt_path = None
+
+        # 1. trainer에서 체크포인트 경로 확인
         if hasattr(self, 'trainer') and hasattr(self.trainer, 'ckpt_path') and self.trainer.ckpt_path:
             ckpt_path = self.trainer.ckpt_path
+            print(f"체크포인트 경로 (trainer): {ckpt_path}")
+
+        # 2. hparams에서 체크포인트 경로 확인
         elif hasattr(self.hparams, 'ckpt_path') and self.hparams.ckpt_path:
             ckpt_path = self.hparams.ckpt_path
+            print(f"체크포인트 경로 (hparams): {ckpt_path}")
+
+        # 3. command line arguments에서 체크포인트 경로 확인
         else:
-            # args에서 체크포인트 경로 가져오기
             import sys
             for i, arg in enumerate(sys.argv):
                 if arg == '--ckpt_path' and i + 1 < len(sys.argv):
                     ckpt_path = sys.argv[i + 1]
+                    print(f"체크포인트 경로 (command line): {ckpt_path}")
                     break
+
+        # 4. 체크포인트 경로를 찾지 못한 경우
+        if not ckpt_path:
+            print("경고: 체크포인트 경로를 찾을 수 없습니다. 기본값을 사용합니다.")
+
         return ckpt_path
 
     def configure_optimizers(self):

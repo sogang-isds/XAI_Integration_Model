@@ -43,6 +43,9 @@ class ParagraphWhisperModel(BaseWhisperModel):
             test_json = os.path.join(segments_base, "test_006_segments_complete.json")
             self.test_dataset = ParagraphDataset(test_json, metadata_path, segments_base)
 
+            # 테스트 데이터셋 통계 출력
+            print(f"[Test Dataset] 로딩된 총 샘플 수: {len(self.test_dataset.samples)}")
+
             # 테스트 전용 실행에서도 class_weights 초기화 (체크포인트 로딩을 위해)
             if not hasattr(self, 'class_weights'):
                 # 더미 클래스 가중치 (체크포인트에서 실제 값이 로딩됨)
@@ -84,8 +87,11 @@ if __name__ == "__main__":
     python whisper_paragraph_model.py --is_train --task_code 006 --model_architecture whisper --experiment_id exp_lr_high
     python whisper_paragraph_model.py --is_train --task_code 006 --model_architecture whisper --experiment_id exp_lr_low
 
-    # 저장된 모든 체크포인트 성능 비교 테스트 (학습 완료 후)
+    # 저장된 모든 체크포인트 성능 비교 테스트 (자동 생성된 디렉토리)
     python whisper_paragraph_model.py --task_code 006 --model_architecture whisper --experiment_id exp_lr_high --test_all_checkpoints
+
+    # 특정 디렉토리의 모든 체크포인트 성능 비교 테스트
+    python whisper_paragraph_model.py --task_code 006 --test_all_checkpoints --checkpoint_dir checkpoints/single_task/paragraph/whisper/exp_lr_high/
 
     # 특정 체크포인트로 단일 테스트
     python whisper_paragraph_model.py --task_code 006 --ckpt_path checkpoints/single_task/paragraph/whisper/exp_lr_high/whisper_006_49_0.8017.ckpt
@@ -134,6 +140,7 @@ if __name__ == "__main__":
     parser.add_argument('--model_architecture', type=str, default='whisper', help='Model architecture name for folder organization')
     parser.add_argument('--experiment_id', type=str, default=None, help='Unique experiment ID. If not provided, timestamp-based ID will be generated')
     parser.add_argument('--test_all_checkpoints', action='store_true', default=False, help='Test all checkpoints in the checkpoint directory for performance comparison')
+    parser.add_argument('--checkpoint_dir', type=str, default=None, help='Directory containing checkpoints to test (required when using --test_all_checkpoints)')
 
     args = parser.parse_args()
 
@@ -187,13 +194,13 @@ if __name__ == "__main__":
     }
 
     # 파일명에 모델 아키텍처 정보 포함
-    filename_template = f"{args.model_architecture}-{{epoch:02d}}-macro_acc={{macro_accuracy:.4f}}"
+    filename_template = f"{args.model_architecture}-{{epoch:02d}}-{{val_macro_acc:.4f}}"
 
     checkpoint_callback = DetailedModelCheckpoint(
         dirpath=checkpoint_dir,
         filename=filename_template,
         save_top_k=5,
-        monitor="val/macro_accuracy",
+        monitor="val_macro_acc",  # 슬래시 없는 키로 모니터링
         mode="max",
         training_metadata=training_metadata
     )
@@ -222,34 +229,29 @@ if __name__ == "__main__":
         if args.is_train:
             # 학습 실행
             trainer.fit(model)
-
-            # DDP 환경에서 rank 0에서만 모든 체크포인트 테스트
-            if is_rank_zero():
-                print("\n🚀 학습 완료! 저장된 모든 체크포인트 테스트를 시작합니다...")
-
-                # 체크포인트 디렉토리에서 모든 체크포인트 파일 찾기
-                checkpoint_files = find_checkpoints_in_directory(checkpoint_dir)
-
-                if checkpoint_files:
-                    # 모든 체크포인트에 대해 테스트 실행
-                    test_all_checkpoints(trainer, model, checkpoint_files)
-                else:
-                    print("❌ 테스트할 체크포인트가 없습니다. 기본 테스트를 실행합니다.")
-                    trainer.test(model)
-            else:
-                # DDP 환경에서 rank 0이 아닌 경우 기본 테스트만 실행
-                trainer.test(model)
         else:
             # 테스트 모드
             if args.test_all_checkpoints:
                 # 모든 체크포인트 성능 비교 테스트
                 if is_rank_zero():
                     print("🔍 모든 체크포인트 성능 비교 테스트 모드")
-                checkpoint_files = find_checkpoints_in_directory(checkpoint_dir)
+
+                # 체크포인트 디렉토리 결정
+                if args.checkpoint_dir:
+                    test_checkpoint_dir = args.checkpoint_dir
+                    if is_rank_zero():
+                        print(f"사용자 지정 체크포인트 디렉토리: {test_checkpoint_dir}")
+                else:
+                    test_checkpoint_dir = checkpoint_dir
+                    if is_rank_zero():
+                        print(f"자동 생성된 체크포인트 디렉토리: {test_checkpoint_dir}")
+
+                checkpoint_files = find_checkpoints_in_directory(test_checkpoint_dir)
                 if checkpoint_files:
                     test_all_checkpoints(trainer, model, checkpoint_files)
                 elif is_rank_zero():
                     print("❌ 테스트할 체크포인트가 없습니다.")
+                    print(f"디렉토리 확인: {test_checkpoint_dir}")
             elif args.ckpt_path:
                 # 특정 체크포인트로 테스트
                 trainer.test(model, ckpt_path=args.ckpt_path)

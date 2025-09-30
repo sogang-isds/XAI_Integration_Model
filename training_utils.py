@@ -160,6 +160,11 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
         print("-" * 50)
 
         try:
+            # 모델의 trainer 객체에 현재 체크포인트 경로 설정
+            model.trainer = trainer
+            if hasattr(trainer, 'ckpt_path'):
+                trainer.ckpt_path = ckpt_path
+
             # 각 체크포인트로 테스트 실행
             test_results = trainer.test(model, ckpt_path=ckpt_path, verbose=False)
 
@@ -171,18 +176,19 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
                 macro_f1 = metrics.get('test_macro_f1', 0.0)
                 micro_f1 = metrics.get('test_micro_f1', 0.0)
 
+                # Confusion Matrix 데이터 수집
+                confusion_matrix_data = None
+                if hasattr(model, 'last_test_confusion_matrix'):
+                    confusion_matrix_data = model.last_test_confusion_matrix.copy()
+
                 results_summary.append({
                     'checkpoint': ckpt_name,
                     'test_macro_acc': macro_acc,
                     'test_micro_acc': micro_acc,
                     'test_macro_f1': macro_f1,
-                    'test_micro_f1': micro_f1
+                    'test_micro_f1': micro_f1,
+                    'confusion_matrix': confusion_matrix_data
                 })
-
-                print(f"✅ Macro Accuracy: {macro_acc:.4f}")
-                print(f"✅ Micro Accuracy: {micro_acc:.4f}")
-                print(f"✅ Macro F1: {macro_f1:.4f}")
-                print(f"✅ Micro F1: {micro_f1:.4f}")
             else:
                 print("❌ 테스트 결과를 가져올 수 없습니다.")
 
@@ -206,6 +212,24 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
             print(f"  {rank}위. {row['checkpoint']}")
             print(f"      Test Macro Acc: {row['test_macro_acc']:.4f}, Test Micro Acc: {row['test_micro_acc']:.4f}")
             print(f"      Test Macro F1: {row['test_macro_f1']:.4f}, Test Micro F1: {row['test_micro_f1']:.4f}")
+
+            # Confusion Matrix 출력
+            if row['confusion_matrix'] is not None:
+                cf = row['confusion_matrix']
+                print(f"      --- Confusion Matrix ---")
+                print(f"      Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
+                print(f"      Rows: True Label, Columns: Predicted Label")
+                for i, cf_row in enumerate(cf):
+                    print(f"      {cf_row}")
+
+                # 클래스별 정확도 계산
+                class_accuracies = cf.diagonal() / cf.sum(axis=1)
+                class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+                print(f"      --- 클래스별 정확도 ---")
+                for i, (name, acc) in enumerate(zip(class_names, class_accuracies)):
+                    if i < len(class_accuracies):
+                        print(f"      {name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
+            print()  # 빈 줄 추가
 
         # 최고 성능 체크포인트 정보
         best_checkpoint = df_sorted.iloc[0]
@@ -246,30 +270,22 @@ def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
     epoch_str = "unknown"
     ckpt_info = "unknown"
 
-    if ckpt_path:
-        import re
+    if ckpt_path and ckpt_path != "None":
         ckpt_filename = os.path.basename(ckpt_path)
         print(f"사용된 체크포인트 파일: {ckpt_filename}")
 
-        # 파일명 패턴에서 에포크와 성능 정보 추출
-        match = re.search(r'_(\d+)_([0-9.]+)\.ckpt', ckpt_filename)
-        if match:
-            epoch_str = match.group(1)
-            accuracy = match.group(2)
-            ckpt_info = f"epoch{epoch_str}_acc{accuracy.replace('.', '')}"
-            print(f"추출된 정보 - Epoch: {epoch_str}, Validation Accuracy: {accuracy}")
-        else:
-            # 대체 방법: 파일명에서 직접 추출
-            ckpt_info = ckpt_filename.replace('.ckpt', '')
-            print(f"정규식 매칭 실패 - 파일명에서 직접 추출: {ckpt_info}")
+        ckpt_info = ckpt_filename.replace('.ckpt', '')
     else:
         print("경고: 체크포인트 경로를 찾을 수 없어 epoch 정보를 알 수 없습니다")
+        # 기본값 설정
+        ckpt_info = "no_checkpoint"
 
     # Confusion Matrix 계산 및 출력 (텍스트)
     cf = confusion_matrix(true_y, pred_y)
     print(f"Test Macro Accuracy: {macro_acc:.4f}")
     print(f"Test Micro Accuracy: {micro_acc:.4f}")
-    print(f"Test F1 Score: {f1_score(true_y, pred_y, average='macro'):.4f}")
+    print(f"Test Macro F1 Score: {f1_score(true_y, pred_y, average='macro'):.4f}")
+    print(f"Test Micro F1 Score: {f1_score(true_y, pred_y, average='micro'):.4f}")
 
     print("\n--- Confusion Matrix ---")
     print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
@@ -303,18 +319,27 @@ def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
     task_mode = "multi_task" if is_multi_task else "single_task"
     task_type = task_mapping.get(task_code, f"task_{task_code}")
 
+    # experiment_id가 None인 경우 기본값 설정
+    if experiment_id is None:
+        experiment_id = "unknown_experiment"
+
     save_dir = os.path.join("test_results", task_mode, task_type, model_architecture, experiment_id)
     os.makedirs(save_dir, exist_ok=True)
 
     # Confusion Matrix 이미지 저장
-    filename = f"test_confusion_matrix_{ckpt_info}.png"
+    if ckpt_info and ckpt_info != "unknown":
+        filename = f"test_confusion_matrix_{ckpt_info}.png"
+        csv_filename = f"test_predictions_{ckpt_info}.csv"
+    else:
+        filename = "test_confusion_matrix_no_checkpoint.png"
+        csv_filename = "test_predictions_no_checkpoint.csv"
+
     save_path = os.path.join(save_dir, filename)
     plt.savefig(save_path, dpi=300, bbox_inches='tight')
     print(f"\n--- Confusion Matrix 저장됨: {save_path} ---")
     plt.close()
 
     # 예측 결과를 CSV로 저장
-    csv_filename = f"test_predictions_{ckpt_info}.csv"
     csv_save_path = os.path.join(save_dir, csv_filename)
 
     # DataFrame 생성
