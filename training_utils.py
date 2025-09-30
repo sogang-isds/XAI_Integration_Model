@@ -33,7 +33,7 @@ def barrier():
         dist.barrier()
 
 
-def create_checkpoint_directory(task_code, is_multi_task=False, model_architecture="whisper", experiment_id=None):
+def create_checkpoint_directory(task_code, is_multi_task=False, model_architecture="whisper", experiment_id=None, script_path=None):
     """
     체크포인트 저장을 위한 계층적 디렉토리 구조 생성
 
@@ -42,6 +42,7 @@ def create_checkpoint_directory(task_code, is_multi_task=False, model_architectu
         is_multi_task (bool): 멀티 태스크 여부
         model_architecture (str): 모델 아키텍처명
         experiment_id (str, optional): 실험 고유 ID. None이면 타임스탬프 기반으로 생성
+        script_path (str, optional): 실행 중인 스크립트의 경로. 제공되면 경로 구조를 반영
 
     Returns:
         tuple: (생성된 디렉토리 경로, experiment_id)
@@ -64,12 +65,36 @@ def create_checkpoint_directory(task_code, is_multi_task=False, model_architectu
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         experiment_id = f"exp_{timestamp}"
 
-    # 기본 구조: checkpoints/single_task|multi_task/task_type/model_architecture/experiment_id/
+    # 스크립트 경로에서 상대 경로 추출
+    relative_path = ""
+    if script_path:
+        # 프로젝트 루트에서의 상대 경로 계산
+        script_abs_path = os.path.abspath(script_path)
+        project_root = os.path.abspath(os.getcwd())
+
+        # 스크립트가 프로젝트 내에 있는지 확인
+        if script_abs_path.startswith(project_root):
+            # 프로젝트 루트 기준 상대 경로
+            rel_path = os.path.relpath(os.path.dirname(script_abs_path), project_root)
+            # 현재 디렉토리(.)가 아닌 경우만 포함
+            if rel_path != ".":
+                # training/ 디렉토리 제외
+                path_parts = rel_path.split(os.sep)
+                if path_parts[0] == "training" and len(path_parts) > 1:
+                    relative_path = os.path.join(*path_parts[1:])
+                else:
+                    relative_path = rel_path
+
+    # 기본 구조: checkpoints/[script_relative_path]/task_type/model_architecture/experiment_id/
     base_dir = "checkpoints"
-    task_mode = "multi_task" if is_multi_task else "single_task"
     task_type = task_mapping.get(task_code, f"task_{task_code}")
 
-    checkpoint_dir = os.path.join(base_dir, task_mode, task_type, model_architecture, experiment_id)
+    if relative_path:
+        checkpoint_dir = os.path.join(base_dir, relative_path, task_type, model_architecture, experiment_id)
+    else:
+        # script_path가 없으면 기존 방식 유지
+        task_mode = "multi_task" if is_multi_task else "single_task"
+        checkpoint_dir = os.path.join(base_dir, task_mode, task_type, model_architecture, experiment_id)
 
     # DDP 환경에서 rank 0에서만 디렉토리 생성 및 메시지 출력
     if is_rank_zero():
@@ -260,7 +285,7 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
 
 
 def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
-                     task_code, is_multi_task, model_architecture, experiment_id, ckpt_path=None):
+                     task_code, is_multi_task, model_architecture, experiment_id, ckpt_path=None, script_path=None):
     """
     테스트 결과를 시각화하고 CSV로 저장
 
@@ -275,6 +300,7 @@ def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
         model_architecture: 모델 아키텍처
         experiment_id: 실험 ID
         ckpt_path: 체크포인트 경로 (선택사항)
+        script_path: 스크립트 경로 (선택사항)
     """
     # 체크포인트 정보 추출
     epoch_str = "unknown"
@@ -326,14 +352,36 @@ def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
         "008": "mpt_oo", "009": "word_reading"
     }
 
-    task_mode = "multi_task" if is_multi_task else "single_task"
     task_type = task_mapping.get(task_code, f"task_{task_code}")
 
     # experiment_id가 None인 경우 기본값 설정
     if experiment_id is None:
         experiment_id = "unknown_experiment"
 
-    save_dir = os.path.join("test_results", task_mode, task_type, model_architecture, experiment_id)
+    # 스크립트 경로에서 상대 경로 추출
+    relative_path = ""
+    if script_path:
+        script_abs_path = os.path.abspath(script_path)
+        project_root = os.path.abspath(os.getcwd())
+
+        if script_abs_path.startswith(project_root):
+            rel_path = os.path.relpath(os.path.dirname(script_abs_path), project_root)
+            if rel_path != ".":
+                # training/ 디렉토리 제외
+                path_parts = rel_path.split(os.sep)
+                if path_parts[0] == "training" and len(path_parts) > 1:
+                    relative_path = os.path.join(*path_parts[1:])
+                else:
+                    relative_path = rel_path
+
+    # test_results/[script_relative_path]/task_type/model_architecture/experiment_id/
+    if relative_path:
+        save_dir = os.path.join("test_results", relative_path, task_type, model_architecture, experiment_id)
+    else:
+        # script_path가 없으면 기존 방식 유지
+        task_mode = "multi_task" if is_multi_task else "single_task"
+        save_dir = os.path.join("test_results", task_mode, task_type, model_architecture, experiment_id)
+
     os.makedirs(save_dir, exist_ok=True)
 
     # Confusion Matrix 이미지 저장

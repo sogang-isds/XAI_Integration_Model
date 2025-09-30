@@ -311,6 +311,12 @@ class BaseWhisperModel(pl.LightningModule):
             print(f"체크포인트 경로에서 추출된 experiment_id: {experiment_id}")
 
         # 결과 저장
+        # 스크립트 경로 추출 (main 모듈의 __file__ 속성)
+        script_path = None
+        import sys
+        if hasattr(sys.modules['__main__'], '__file__'):
+            script_path = sys.modules['__main__'].__file__
+
         save_test_results(
             true_y=true_y,
             pred_y=pred_y,
@@ -321,7 +327,8 @@ class BaseWhisperModel(pl.LightningModule):
             is_multi_task=getattr(self.hparams, 'is_multi_task', False),
             model_architecture=getattr(self.hparams, 'model_architecture', 'whisper'),
             experiment_id=experiment_id,
-            ckpt_path=ckpt_path
+            ckpt_path=ckpt_path,
+            script_path=script_path
         )
 
         self.test_step_outputs.clear()

@@ -102,30 +102,22 @@ if __name__ == "__main__":
 
     결과 저장 구조:
     checkpoints/
-    ├── single_task/
-    │   └── paragraph/
-    │       └── whisper/
-    │           ├── exp_20241201_143022/    # 자동 생성된 실험 ID
-    │           ├── lr_001_bs_16/           # 커스텀 실험 ID
-    │           ├── exp_lr_high/
-    │           └── exp_lr_low/
-    └── multi_task/
+    └── single_file/
         └── paragraph/
-            └── whisper_multi/
-                └── multi_exp_v1/
+            └── whisper/
+                ├── exp_20241201_143022/    # 자동 생성된 실험 ID
+                ├── lr_001_bs_16/           # 커스텀 실험 ID
+                ├── exp_lr_high/
+                └── exp_lr_low/
 
     test_results/
-    ├── single_task/
-    │   └── paragraph/
-    │       └── whisper/
-    │           ├── exp_20241201_143022/
-    │           ├── lr_001_bs_16/
-    │           ├── exp_lr_high/
-    │           └── exp_lr_low/
-    └── multi_task/
+    └── single_file/
         └── paragraph/
-            └── whisper_multi/
-                └── multi_exp_v1/
+            └── whisper/
+                ├── exp_20241201_143022/
+                ├── lr_001_bs_16/
+                ├── exp_lr_high/
+                └── exp_lr_low/
     """
     parser = ArgumentParser()
     parser.add_argument("--lr", type=float, default=1e-4)
@@ -170,7 +162,8 @@ if __name__ == "__main__":
         task_code=args.task_code,
         is_multi_task=args.is_multi_task,
         model_architecture=args.model_architecture,
-        experiment_id=args.experiment_id  # 사용자 지정 ID 또는 None
+        experiment_id=args.experiment_id,  # 사용자 지정 ID 또는 None
+        script_path=__file__  # 현재 스크립트 경로 전달
     )
 
     # 추가 메타데이터 정보
