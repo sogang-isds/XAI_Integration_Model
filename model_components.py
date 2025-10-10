@@ -309,21 +309,25 @@ class BaseWhisperModel(pl.LightningModule):
             print(f"{name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
         print(f"{'='*60}\n")
 
-        # 화자별 Voting 수행 (파일 단위 추론인 경우만)
-        # 파일명에 'seg'가 포함되어 있으면 세그먼트 단위 추론으로 판단
+        # 화자별 Voting 수행
+        # 세그먼트 단위 추론 또는 Multi-file 추론인 경우 화자별 voting 수행
         import os
         is_segment_level = any('_seg' in os.path.basename(wav_file) for wav_file in all_wav_files[:min(5, len(all_wav_files))])
 
-        if is_segment_level:
+        # DDK/MPT Single File 모델: 여러 태스크 파일을 화자별로 묶어서 voting
+        # 예: Task_002/SPK013_002_1.wav, Task_003/SPK013_003_1.wav -> SPK013로 그룹화
+        is_multi_file = any('Task_' in wav_file for wav_file in all_wav_files[:min(5, len(all_wav_files))])
+
+        if is_segment_level or is_multi_file:
             from collections import Counter
             speaker_predictions = {}  # {speaker_id: {'true': label, 'preds': [pred1, pred2, ...]}}
 
             for wav_file, true_label, pred_label in zip(all_wav_files, true_y, pred_y):
                 # wav 파일명에서 speaker_id 추출
-                # 예: test/SPK020/SPK020_006_1/SPK020_006_1_seg01.wav -> SPK020
-                # 파일명(경로 제외)에서 첫 번째 underscore 앞부분 추출
-                filename = os.path.basename(wav_file)  # SPK020_006_1_seg01.wav
-                speaker_id = filename.split('_')[0]  # SPK020
+                # Segment 형식: test/SPK020/SPK020_006_1/SPK020_006_1_seg01.wav -> SPK020
+                # Multi-file 형식: Task_002/wav/SPK013_1/SPK013_002_1.wav -> SPK013
+                filename = os.path.basename(wav_file)  # SPK020_006_1_seg01.wav 또는 SPK013_002_1.wav
+                speaker_id = filename.split('_')[0]  # SPK020 또는 SPK013
 
                 if speaker_id not in speaker_predictions:
                     speaker_predictions[speaker_id] = {
