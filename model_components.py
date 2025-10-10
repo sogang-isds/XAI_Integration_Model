@@ -309,88 +309,92 @@ class BaseWhisperModel(pl.LightningModule):
             print(f"{name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
         print(f"{'='*60}\n")
 
-        # 화자별 Voting 수행
-        from collections import Counter
-        speaker_predictions = {}  # {speaker_id: {'true': label, 'preds': [pred1, pred2, ...]}}
+        # 화자별 Voting 수행 (파일 단위 추론인 경우만)
+        # 파일명에 'seg'가 포함되어 있으면 세그먼트 단위 추론으로 판단
+        import os
+        is_segment_level = any('_seg' in os.path.basename(wav_file) for wav_file in all_wav_files[:min(5, len(all_wav_files))])
 
-        for wav_file, true_label, pred_label in zip(all_wav_files, true_y, pred_y):
-            # wav 파일명에서 speaker_id 추출
-            # 예: test/SPK020/SPK020_006_1/SPK020_006_1_seg01.wav -> SPK020
-            # 파일명(경로 제외)에서 첫 번째 underscore 앞부분 추출
-            import os
-            filename = os.path.basename(wav_file)  # SPK020_006_1_seg01.wav
-            speaker_id = filename.split('_')[0]  # SPK020
+        if is_segment_level:
+            from collections import Counter
+            speaker_predictions = {}  # {speaker_id: {'true': label, 'preds': [pred1, pred2, ...]}}
 
-            if speaker_id not in speaker_predictions:
-                speaker_predictions[speaker_id] = {
-                    'true': true_label,
-                    'preds': []
-                }
-            speaker_predictions[speaker_id]['preds'].append(pred_label)
+            for wav_file, true_label, pred_label in zip(all_wav_files, true_y, pred_y):
+                # wav 파일명에서 speaker_id 추출
+                # 예: test/SPK020/SPK020_006_1/SPK020_006_1_seg01.wav -> SPK020
+                # 파일명(경로 제외)에서 첫 번째 underscore 앞부분 추출
+                filename = os.path.basename(wav_file)  # SPK020_006_1_seg01.wav
+                speaker_id = filename.split('_')[0]  # SPK020
 
-        # 화자별로 Majority Voting 수행
-        speaker_true_labels = []
-        speaker_voted_labels = []
+                if speaker_id not in speaker_predictions:
+                    speaker_predictions[speaker_id] = {
+                        'true': true_label,
+                        'preds': []
+                    }
+                speaker_predictions[speaker_id]['preds'].append(pred_label)
 
-        for speaker_id in sorted(speaker_predictions.keys()):
-            data = speaker_predictions[speaker_id]
-            true_label = data['true']
-            preds = data['preds']
+            # 화자별로 Majority Voting 수행
+            speaker_true_labels = []
+            speaker_voted_labels = []
 
-            # Majority voting (동점 시 더 심각한 클래스 선택)
-            vote_counter = Counter(preds)
-            max_votes = max(vote_counter.values())
+            for speaker_id in sorted(speaker_predictions.keys()):
+                data = speaker_predictions[speaker_id]
+                true_label = data['true']
+                preds = data['preds']
 
-            # 최대 투표수를 가진 클래스들 중 가장 심각한 클래스 선택
-            # SEVERE(2) > MILD-MODERATE(1) > NORMAL(0)
-            candidates = [label for label, count in vote_counter.items() if count == max_votes]
-            voted_label = max(candidates)  # 숫자가 클수록 더 심각함
+                # Majority voting (동점 시 더 심각한 클래스 선택)
+                vote_counter = Counter(preds)
+                max_votes = max(vote_counter.values())
 
-            speaker_true_labels.append(true_label)
-            speaker_voted_labels.append(voted_label)
+                # 최대 투표수를 가진 클래스들 중 가장 심각한 클래스 선택
+                # SEVERE(2) > MILD-MODERATE(1) > NORMAL(0)
+                candidates = [label for label, count in vote_counter.items() if count == max_votes]
+                voted_label = max(candidates)  # 숫자가 클수록 더 심각함
 
-        speaker_true_labels = np.array(speaker_true_labels)
-        speaker_voted_labels = np.array(speaker_voted_labels)
+                speaker_true_labels.append(true_label)
+                speaker_voted_labels.append(voted_label)
 
-        # 화자별 성능 계산
-        from sklearn.metrics import accuracy_score, balanced_accuracy_score, confusion_matrix, f1_score
-        speaker_micro_acc = accuracy_score(speaker_true_labels, speaker_voted_labels)
-        speaker_macro_acc = balanced_accuracy_score(speaker_true_labels, speaker_voted_labels)
-        speaker_macro_f1 = f1_score(speaker_true_labels, speaker_voted_labels, average='macro')
-        speaker_micro_f1 = f1_score(speaker_true_labels, speaker_voted_labels, average='micro')
+            speaker_true_labels = np.array(speaker_true_labels)
+            speaker_voted_labels = np.array(speaker_voted_labels)
 
-        # 화자별 Confusion Matrix 계산
-        speaker_cf = confusion_matrix(speaker_true_labels, speaker_voted_labels)
+            # 화자별 성능 계산
+            from sklearn.metrics import accuracy_score, balanced_accuracy_score, confusion_matrix, f1_score
+            speaker_micro_acc = accuracy_score(speaker_true_labels, speaker_voted_labels)
+            speaker_macro_acc = balanced_accuracy_score(speaker_true_labels, speaker_voted_labels)
+            speaker_macro_f1 = f1_score(speaker_true_labels, speaker_voted_labels, average='macro')
+            speaker_micro_f1 = f1_score(speaker_true_labels, speaker_voted_labels, average='micro')
 
-        print(f"\n{'='*60}")
-        print(f"📊 테스트 성능 평가 (화자별 Voting)")
-        print(f"{'='*60}")
-        print(f"총 화자 수: {len(speaker_predictions)}")
-        print(f"Speaker Macro Acc: {speaker_macro_acc:.4f}, Speaker Micro Acc: {speaker_micro_acc:.4f}")
-        print(f"Speaker Macro F1: {speaker_macro_f1:.4f}, Speaker Micro F1: {speaker_micro_f1:.4f}")
-        print(f"\n--- Speaker-level Confusion Matrix ---")
-        print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
-        print("Rows: True Label, Columns: Predicted Label")
-        print(speaker_cf)
+            # 화자별 Confusion Matrix 계산
+            speaker_cf = confusion_matrix(speaker_true_labels, speaker_voted_labels)
 
-        # 클래스별 정확도 (화자 단위)
-        speaker_class_accuracies = speaker_cf.diagonal() / speaker_cf.sum(axis=1)
-        class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
-        print(f"\n--- 화자별 클래스별 정확도 ---")
-        for i, (name, acc) in enumerate(zip(class_names, speaker_class_accuracies)):
-            print(f"{name}: {acc:.4f} ({speaker_cf.diagonal()[i]}/{speaker_cf.sum(axis=1)[i]})")
-        print(f"{'='*60}\n")
+            print(f"\n{'='*60}")
+            print(f"📊 테스트 성능 평가 (화자별 Voting)")
+            print(f"{'='*60}")
+            print(f"총 화자 수: {len(speaker_predictions)}")
+            print(f"Speaker Macro Acc: {speaker_macro_acc:.4f}, Speaker Micro Acc: {speaker_micro_acc:.4f}")
+            print(f"Speaker Macro F1: {speaker_macro_f1:.4f}, Speaker Micro F1: {speaker_micro_f1:.4f}")
+            print(f"\n--- Speaker-level Confusion Matrix ---")
+            print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
+            print("Rows: True Label, Columns: Predicted Label")
+            print(speaker_cf)
 
-        # 화자별 결과를 모델에 저장
-        self.last_test_speaker_results = {
-            'speaker_ids': sorted(speaker_predictions.keys()),
-            'speaker_true_labels': speaker_true_labels,
-            'speaker_voted_labels': speaker_voted_labels,
-            'speaker_macro_acc': speaker_macro_acc,
-            'speaker_micro_acc': speaker_micro_acc,
-            'speaker_macro_f1': speaker_macro_f1,
-            'speaker_micro_f1': speaker_micro_f1
-        }
+            # 클래스별 정확도 (화자 단위)
+            speaker_class_accuracies = speaker_cf.diagonal() / speaker_cf.sum(axis=1)
+            class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+            print(f"\n--- 화자별 클래스별 정확도 ---")
+            for i, (name, acc) in enumerate(zip(class_names, speaker_class_accuracies)):
+                print(f"{name}: {acc:.4f} ({speaker_cf.diagonal()[i]}/{speaker_cf.sum(axis=1)[i]})")
+            print(f"{'='*60}\n")
+
+            # 화자별 결과를 모델에 저장
+            self.last_test_speaker_results = {
+                'speaker_ids': sorted(speaker_predictions.keys()),
+                'speaker_true_labels': speaker_true_labels,
+                'speaker_voted_labels': speaker_voted_labels,
+                'speaker_macro_acc': speaker_macro_acc,
+                'speaker_micro_acc': speaker_micro_acc,
+                'speaker_macro_f1': speaker_macro_f1,
+                'speaker_micro_f1': speaker_micro_f1
+            }
 
         # 모델에 confusion matrix 정보 저장 (test_all_checkpoints에서 사용)
         self.last_test_confusion_matrix = cf
