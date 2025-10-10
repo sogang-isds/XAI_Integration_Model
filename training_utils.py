@@ -285,7 +285,8 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
 
 
 def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
-                     task_code, is_multi_task, model_architecture, experiment_id, ckpt_path=None, script_path=None):
+                     task_code, is_multi_task, model_architecture, experiment_id, ckpt_path=None, script_path=None,
+                     speaker_results=None):
     """
     테스트 결과를 시각화하고 CSV로 저장
 
@@ -301,6 +302,7 @@ def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
         experiment_id: 실험 ID
         ckpt_path: 체크포인트 경로 (선택사항)
         script_path: 스크립트 경로 (선택사항)
+        speaker_results: 화자별 voting 결과 (선택사항)
     """
     # 체크포인트 정보 추출
     epoch_str = "unknown"
@@ -316,31 +318,15 @@ def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
         # 기본값 설정
         ckpt_info = "no_checkpoint"
 
-    # Confusion Matrix 계산 및 출력 (텍스트)
+    # Confusion Matrix 계산 (시각화용)
     cf = confusion_matrix(true_y, pred_y)
-    print(f"Test Macro Accuracy: {macro_acc:.4f}")
-    print(f"Test Micro Accuracy: {micro_acc:.4f}")
-    print(f"Test Macro F1 Score: {f1_score(true_y, pred_y, average='macro'):.4f}")
-    print(f"Test Micro F1 Score: {f1_score(true_y, pred_y, average='micro'):.4f}")
-
-    print("\n--- Confusion Matrix ---")
-    print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
-    print("Rows: True Label, Columns: Predicted Label")
-    print(cf)
-
-    # 클래스별 정확도
-    class_accuracies = cf.diagonal() / cf.sum(axis=1)
-    class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
-    print(f"\n--- 클래스별 정확도 ---")
-    for i, (name, acc) in enumerate(zip(class_names, class_accuracies)):
-        print(f"{name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
 
     # Confusion Matrix 시각화
     _, ax = plt.subplots(figsize=(8, 6))
     sns.heatmap(cf, annot=True, fmt='d', cmap='Blues', ax=ax,
                 xticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'],
                 yticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'])
-    plt.title(f"Balanced Accuracy: {macro_acc*100:.2f}%, Accuracy: {micro_acc*100:.2f}%")
+    plt.title(f"File-level\nBalanced Accuracy: {macro_acc*100:.2f}%, Accuracy: {micro_acc*100:.2f}%")
     plt.ylabel("True Label")
     plt.xlabel("Predicted Label")
     plt.tight_layout()
@@ -410,13 +396,39 @@ def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
     # CSV로 저장
     results_df.to_csv(csv_save_path, index=False, encoding='utf-8')
 
-    print(f"--- 예측 결과 저장됨: {csv_save_path} ---")
-    if epoch_str != "unknown":
-        print(f"--- 사용된 체크포인트: Epoch {epoch_str} ---")
+    # 화자별 voting 결과 저장 (제공된 경우)
+    if speaker_results is not None:
+        if ckpt_info and ckpt_info != "unknown":
+            speaker_csv_filename = f"test_speaker_voting_{ckpt_info}.csv"
+            speaker_confusion_filename = f"test_speaker_confusion_matrix_{ckpt_info}.png"
+        else:
+            speaker_csv_filename = "test_speaker_voting_no_checkpoint.csv"
+            speaker_confusion_filename = "test_speaker_confusion_matrix_no_checkpoint.png"
 
-    # 간단한 통계 출력
-    print(f"총 테스트 샘플 수: {len(results_df)}")
-    print(f"정확히 예측된 샘플 수: {(results_df['true_label'] == results_df['predicted_label']).sum()}")
+        # 화자별 결과 CSV 저장
+        speaker_csv_path = os.path.join(save_dir, speaker_csv_filename)
+        speaker_df = pd.DataFrame({
+            'speaker_id': speaker_results['speaker_ids'],
+            'true_label': speaker_results['speaker_true_labels'],
+            'voted_label': speaker_results['speaker_voted_labels']
+        })
+        speaker_df.to_csv(speaker_csv_path, index=False, encoding='utf-8')
+
+        # 화자별 Confusion Matrix 시각화 및 저장
+        speaker_cf = confusion_matrix(speaker_results['speaker_true_labels'],
+                                     speaker_results['speaker_voted_labels'])
+        _, ax = plt.subplots(figsize=(8, 6))
+        sns.heatmap(speaker_cf, annot=True, fmt='d', cmap='Greens', ax=ax,
+                    xticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'],
+                    yticklabels=['NORMAL', 'MILD-MODERATE', 'SEVERE'])
+        plt.title(f"Speaker-level (Voting)\nBalanced Accuracy: {speaker_results['speaker_macro_acc']*100:.2f}%, Accuracy: {speaker_results['speaker_micro_acc']*100:.2f}%")
+        plt.ylabel("True Label")
+        plt.xlabel("Predicted Label")
+        plt.tight_layout()
+
+        speaker_confusion_path = os.path.join(save_dir, speaker_confusion_filename)
+        plt.savefig(speaker_confusion_path, dpi=300, bbox_inches='tight')
+        plt.close()
 
 
 class DetailedModelCheckpoint(ModelCheckpoint):

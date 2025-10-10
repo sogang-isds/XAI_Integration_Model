@@ -7,7 +7,6 @@ import torch
 import torch.nn as nn
 import pytorch_lightning as pl
 import torchmetrics
-from torchmetrics.classification import MulticlassAccuracy
 from torch.nn.utils.rnn import pad_sequence
 from transformers import WhisperModel, WhisperFeatureExtractor
 from sklearn.utils.class_weight import compute_class_weight
@@ -154,8 +153,6 @@ class BaseWhisperModel(pl.LightningModule):
         self.train_metrics = metrics.clone(prefix='train_')
         self.val_metrics = metrics.clone(prefix='val_')
         self.test_metrics = metrics.clone(prefix='test_')
-        self.macro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='macro')
-        self.micro_avg_metric = MulticlassAccuracy(num_classes=self.n_classes, average='micro')
 
         self.validation_step_outputs = []
         self.test_step_outputs = []
@@ -231,17 +228,13 @@ class BaseWhisperModel(pl.LightningModule):
         return {"val_loss": loss, "y": y, "preds": preds}
 
     def on_validation_epoch_end(self):
-        self.log_dict(self.val_metrics.compute(), on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        # 검증 메트릭 계산 및 로깅 (val_metrics에 이미 macro_acc, micro_acc 포함)
+        val_metrics_result = self.val_metrics.compute()
+        self.log_dict(val_metrics_result, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
 
-        all_y = torch.cat([x["y"] for x in self.validation_step_outputs])
-        all_preds = torch.cat([x["preds"] for x in self.validation_step_outputs])
-        macro_acc_value = self.macro_avg_metric(all_preds, all_y)
-        micro_acc_value = self.micro_avg_metric(all_preds, all_y)
-
-        # val_ 형태로 통일된 네이밍
-        self.log("val_macro_acc", macro_acc_value, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
-        self.log("val_micro_acc", micro_acc_value, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        # 다음 검증을 위해 메트릭 및 출력 초기화
         self.validation_step_outputs.clear()
+        self.val_metrics.reset()
 
     def test_step(self, batch, batch_idx):
         loss, y, preds = self._shared_step(batch)
@@ -261,7 +254,9 @@ class BaseWhisperModel(pl.LightningModule):
         raise NotImplementedError("서브클래스에서 구현해야 합니다")
 
     def on_test_epoch_end(self):
-        self.log_dict(self.test_metrics.compute(), on_step=False, on_epoch=True, sync_dist=True)
+        # 테스트 메트릭 계산 및 로깅
+        test_metrics_result = self.test_metrics.compute()
+        self.log_dict(test_metrics_result, on_step=False, on_epoch=True, sync_dist=True)
 
         all_y = torch.cat([x["y"] for x in self.test_step_outputs])
         all_preds = torch.cat([x["preds"] for x in self.test_step_outputs])
@@ -285,23 +280,120 @@ class BaseWhisperModel(pl.LightningModule):
             cls_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
             print(f"  {cls}({cls_names[cls]}): {count} samples")
 
-        macro_acc = self.macro_avg_metric(all_preds, all_y)
-        micro_acc = self.micro_avg_metric(all_preds, all_y)
+        # test_metrics에서 이미 계산된 값 사용 (중복 계산 방지)
+        macro_acc = test_metrics_result['test_macro_acc']
+        micro_acc = test_metrics_result['test_micro_acc']
+        macro_f1 = test_metrics_result['test_macro_f1']
+        micro_f1 = test_metrics_result['test_micro_f1']
 
         # 성능 지표 출력 (프로젝트 규칙 #5)
         print(f"\n{'='*60}")
-        print(f"📊 테스트 성능 평가")
+        print(f"📊 테스트 성능 평가 (파일별)")
         print(f"{'='*60}")
-        print(f"Macro Accuracy: {macro_acc:.4f}")
-        print(f"Micro Accuracy: {micro_acc:.4f}")
+        print(f"Test Macro Acc: {macro_acc:.4f}, Test Micro Acc: {micro_acc:.4f}")
+        print(f"Test Macro F1: {macro_f1:.4f}, Test Micro F1: {micro_f1:.4f}")
+
+        # Confusion Matrix 출력
+        from sklearn.metrics import confusion_matrix
+        cf = confusion_matrix(true_y, pred_y)
+        print(f"\n--- Confusion Matrix ---")
+        print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
+        print("Rows: True Label, Columns: Predicted Label")
+        print(cf)
+
+        # 클래스별 정확도
+        class_accuracies = cf.diagonal() / cf.sum(axis=1)
+        class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+        print(f"\n--- 클래스별 정확도 ---")
+        for i, (name, acc) in enumerate(zip(class_names, class_accuracies)):
+            print(f"{name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
         print(f"{'='*60}\n")
 
-        # Confusion Matrix 계산 및 저장 (test_all_checkpoints에서 사용)
-        from sklearn.metrics import confusion_matrix
-        confusion_mat = confusion_matrix(true_y, pred_y)
+        # 화자별 Voting 수행
+        from collections import Counter
+        speaker_predictions = {}  # {speaker_id: {'true': label, 'preds': [pred1, pred2, ...]}}
 
-        # 모델에 confusion matrix 정보 저장
-        self.last_test_confusion_matrix = confusion_mat
+        for wav_file, true_label, pred_label in zip(all_wav_files, true_y, pred_y):
+            # wav 파일명에서 speaker_id 추출
+            # 예: test/SPK020/SPK020_006_1/SPK020_006_1_seg01.wav -> SPK020
+            # 파일명(경로 제외)에서 첫 번째 underscore 앞부분 추출
+            import os
+            filename = os.path.basename(wav_file)  # SPK020_006_1_seg01.wav
+            speaker_id = filename.split('_')[0]  # SPK020
+
+            if speaker_id not in speaker_predictions:
+                speaker_predictions[speaker_id] = {
+                    'true': true_label,
+                    'preds': []
+                }
+            speaker_predictions[speaker_id]['preds'].append(pred_label)
+
+        # 화자별로 Majority Voting 수행
+        speaker_true_labels = []
+        speaker_voted_labels = []
+
+        for speaker_id in sorted(speaker_predictions.keys()):
+            data = speaker_predictions[speaker_id]
+            true_label = data['true']
+            preds = data['preds']
+
+            # Majority voting (동점 시 더 심각한 클래스 선택)
+            vote_counter = Counter(preds)
+            max_votes = max(vote_counter.values())
+
+            # 최대 투표수를 가진 클래스들 중 가장 심각한 클래스 선택
+            # SEVERE(2) > MILD-MODERATE(1) > NORMAL(0)
+            candidates = [label for label, count in vote_counter.items() if count == max_votes]
+            voted_label = max(candidates)  # 숫자가 클수록 더 심각함
+
+            speaker_true_labels.append(true_label)
+            speaker_voted_labels.append(voted_label)
+
+        speaker_true_labels = np.array(speaker_true_labels)
+        speaker_voted_labels = np.array(speaker_voted_labels)
+
+        # 화자별 성능 계산
+        from sklearn.metrics import accuracy_score, balanced_accuracy_score, confusion_matrix, f1_score
+        speaker_micro_acc = accuracy_score(speaker_true_labels, speaker_voted_labels)
+        speaker_macro_acc = balanced_accuracy_score(speaker_true_labels, speaker_voted_labels)
+        speaker_macro_f1 = f1_score(speaker_true_labels, speaker_voted_labels, average='macro')
+        speaker_micro_f1 = f1_score(speaker_true_labels, speaker_voted_labels, average='micro')
+
+        # 화자별 Confusion Matrix 계산
+        speaker_cf = confusion_matrix(speaker_true_labels, speaker_voted_labels)
+
+        print(f"\n{'='*60}")
+        print(f"📊 테스트 성능 평가 (화자별 Voting)")
+        print(f"{'='*60}")
+        print(f"총 화자 수: {len(speaker_predictions)}")
+        print(f"Speaker Macro Acc: {speaker_macro_acc:.4f}, Speaker Micro Acc: {speaker_micro_acc:.4f}")
+        print(f"Speaker Macro F1: {speaker_macro_f1:.4f}, Speaker Micro F1: {speaker_micro_f1:.4f}")
+        print(f"\n--- Speaker-level Confusion Matrix ---")
+        print("Labels: 0=NORMAL, 1=MILD-MODERATE, 2=SEVERE")
+        print("Rows: True Label, Columns: Predicted Label")
+        print(speaker_cf)
+
+        # 클래스별 정확도 (화자 단위)
+        speaker_class_accuracies = speaker_cf.diagonal() / speaker_cf.sum(axis=1)
+        class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+        print(f"\n--- 화자별 클래스별 정확도 ---")
+        for i, (name, acc) in enumerate(zip(class_names, speaker_class_accuracies)):
+            print(f"{name}: {acc:.4f} ({speaker_cf.diagonal()[i]}/{speaker_cf.sum(axis=1)[i]})")
+        print(f"{'='*60}\n")
+
+        # 화자별 결과를 모델에 저장
+        self.last_test_speaker_results = {
+            'speaker_ids': sorted(speaker_predictions.keys()),
+            'speaker_true_labels': speaker_true_labels,
+            'speaker_voted_labels': speaker_voted_labels,
+            'speaker_macro_acc': speaker_macro_acc,
+            'speaker_micro_acc': speaker_micro_acc,
+            'speaker_macro_f1': speaker_macro_f1,
+            'speaker_micro_f1': speaker_micro_f1
+        }
+
+        # 모델에 confusion matrix 정보 저장 (test_all_checkpoints에서 사용)
+        self.last_test_confusion_matrix = cf
         self.last_test_true_y = true_y
         self.last_test_pred_y = pred_y
 
@@ -336,10 +428,13 @@ class BaseWhisperModel(pl.LightningModule):
             model_architecture=getattr(self.hparams, 'model_architecture', 'whisper'),
             experiment_id=experiment_id,
             ckpt_path=ckpt_path,
-            script_path=script_path
+            script_path=script_path,
+            speaker_results=self.last_test_speaker_results if hasattr(self, 'last_test_speaker_results') else None
         )
 
+        # 다음 테스트를 위해 메트릭 및 출력 초기화
         self.test_step_outputs.clear()
+        self.test_metrics.reset()
 
     def get_checkpoint_path(self):
         """체크포인트 경로를 가져오는 메서드"""
