@@ -62,19 +62,37 @@ class MultiTaskSpeakerFusionModel(BaseWhisperModel):
         # 테스트용 화자 ID 저장
         self.test_speaker_ids = []
 
-        # 사전학습된 모델 가중치 로드
+        # 사전학습된 모델 가중치 로드 (선택적)
+        pretrained_models_loaded = False
         if hasattr(args, 'pretrained_paragraph_ckpt') and args.pretrained_paragraph_ckpt:
             self.load_pretrained_paragraph_weights(args.pretrained_paragraph_ckpt)
+            pretrained_models_loaded = True
 
         if hasattr(args, 'pretrained_ddk_ckpt') and args.pretrained_ddk_ckpt:
             self.load_pretrained_ddk_weights(args.pretrained_ddk_ckpt)
+            pretrained_models_loaded = True
 
         if hasattr(args, 'pretrained_mpt_ckpt') and args.pretrained_mpt_ckpt:
             self.load_pretrained_mpt_weights(args.pretrained_mpt_ckpt)
+            pretrained_models_loaded = True
 
-        # Encoder freeze 설정
+        # Encoder freeze 설정 (선택적)
+        # 사전학습 모델이 로드된 경우에만 freeze 권장
         if hasattr(args, 'freeze_encoder') and args.freeze_encoder:
-            self.freeze_whisper_encoder()
+            if pretrained_models_loaded:
+                self.freeze_whisper_encoder()
+            else:
+                if is_rank_zero():
+                    print("\n⚠️  Warning: --freeze_encoder가 설정되었지만 사전학습 모델이 로드되지 않았습니다.")
+                    print("    from scratch 학습 시에는 encoder를 freeze하지 않는 것을 권장합니다.")
+                    print("    Encoder를 freeze하지 않고 진행합니다.")
+
+        # From scratch 학습 안내 메시지
+        if not pretrained_models_loaded and is_rank_zero():
+            print("\n🚀 From Scratch 학습 모드")
+            print("   - 사전학습된 모델 없이 처음부터 학습을 시작합니다.")
+            print("   - Whisper Encoder와 모든 레이어가 함께 학습됩니다.")
+            print("   - 권장사항: 충분한 epoch 수와 적절한 learning rate 설정")
 
     def load_pretrained_paragraph_weights(self, ckpt_path):
         """Paragraph Speaker Fusion 모델의 가중치 로드"""
@@ -411,57 +429,83 @@ if __name__ == "__main__":
     """
     사용 예시:
 
-    # 1. 사전학습 모델 없이 처음부터 학습 (비추천)
-    python training/speaker_fusion/whisper_multitask_speaker_fusion.py --is_train --model_architecture multitask_fusion --max_segments 10
+    # 1. From Scratch 학습 (처음부터 학습)
+    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion.py \
+        --is_train \
+        --lr 1e-4 \
+        --batch_size 8 \
+        --max_epochs 50 \
+        --n_gpu 1 \
+        --n_classes 3 \
+        --model_architecture multitask_fusion_scratch \
+        --max_segments 10
 
     # 2. 사전학습된 Paragraph, DDK, MPT 모델에서 가중치 로딩 + Encoder 동결 (권장)
-    python training/speaker_fusion/whisper_multitask_speaker_fusion.py \
+    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion.py \
         --is_train \
+        --lr 1e-4 \
+        --batch_size 8 \
+        --max_epochs 50 \
+        --n_gpu 1 \
+        --n_classes 3 \
         --model_architecture multitask_fusion_freeze \
         --max_segments 10 \
-        --pretrained_paragraph_ckpt checkpoints/speaker_fusion/paragraph/speaker_fusion/exp_xxx/model.ckpt \
-        --pretrained_ddk_ckpt checkpoints/speaker_fusion/ddk/ddk_speaker_fusion/exp_xxx/model.ckpt \
-        --pretrained_mpt_ckpt checkpoints/speaker_fusion/mpt/mpt_speaker_fusion/exp_xxx/model.ckpt \
+        --pretrained_paragraph_ckpt checkpoints/speaker_fusion/paragraph/speaker_fusion_freeze/exp_xxx/model.ckpt \
+        --pretrained_ddk_ckpt checkpoints/speaker_fusion/task_ddk/ddk_speaker_fusion_freeze/exp_xxx/model.ckpt \
+        --pretrained_mpt_ckpt checkpoints/speaker_fusion/task_mpt/mpt_speaker_fusion_freeze/exp_xxx/model.ckpt \
         --freeze_encoder
 
     # 3. 사전학습된 모델 로딩 + Encoder도 함께 Fine-tuning
-    python training/speaker_fusion/whisper_multitask_speaker_fusion.py \
+    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion.py \
         --is_train \
+        --lr 1e-4 \
+        --batch_size 8 \
+        --max_epochs 50 \
+        --n_gpu 1 \
+        --n_classes 3 \
         --model_architecture multitask_fusion_finetune \
         --max_segments 10 \
-        --pretrained_paragraph_ckpt checkpoints/speaker_fusion/paragraph/speaker_fusion/exp_xxx/model.ckpt \
-        --pretrained_ddk_ckpt checkpoints/speaker_fusion/ddk/ddk_speaker_fusion/exp_xxx/model.ckpt \
-        --pretrained_mpt_ckpt checkpoints/speaker_fusion/mpt/mpt_speaker_fusion/exp_xxx/model.ckpt
+        --pretrained_paragraph_ckpt checkpoints/speaker_fusion/paragraph/speaker_fusion_freeze/exp_xxx/model.ckpt \
+        --pretrained_ddk_ckpt checkpoints/speaker_fusion/task_ddk/ddk_speaker_fusion_freeze/exp_xxx/model.ckpt \
+        --pretrained_mpt_ckpt checkpoints/speaker_fusion/task_mpt/mpt_speaker_fusion_freeze/exp_xxx/model.ckpt
 
     # 4. 특정 체크포인트로 테스트
-    python training/speaker_fusion/whisper_multitask_speaker_fusion.py --ckpt_path checkpoints/speaker_fusion/multitask/multitask_fusion/exp_xxx/model.ckpt --max_segments 10
+    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion.py \
+        --ckpt_path checkpoints/speaker_fusion/multitask/multitask_fusion_scratch/exp_xxx/model.ckpt \
+        --max_segments 10
 
     # 5. 모든 체크포인트 성능 비교 테스트
-    python training/speaker_fusion/whisper_multitask_speaker_fusion.py --test_all_checkpoints --checkpoint_dir checkpoints/speaker_fusion/multitask/multitask_fusion/exp_xxx/ --max_segments 10
+    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion.py \
+        --test_all_checkpoints \
+        --checkpoint_dir checkpoints/speaker_fusion/multitask/multitask_fusion_scratch/exp_xxx/ \
+        --max_segments 10
 
     결과 저장 구조:
     checkpoints/
     └── speaker_fusion/
         └── multitask/
-            └── multitask_fusion/
-                ├── exp_20251001_120000/
-                └── exp_20251001_130000/
+            ├── multitask_fusion_scratch/
+            │   ├── exp_20251001_120000/
+            │   └── exp_20251001_130000/
+            ├── multitask_fusion_freeze/
+            └── multitask_fusion_finetune/
 
     test_results/
     └── speaker_fusion/
         └── multitask/
-            └── multitask_fusion/
-                ├── exp_20251001_120000/
-                └── exp_20251001_130000/
+            ├── multitask_fusion_scratch/
+            ├── multitask_fusion_freeze/
+            └── multitask_fusion_finetune/
     """
     parser = ArgumentParser()
+    # 기본 하이퍼파라미터
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--batch_size", type=int, default=8)
     parser.add_argument('--max_epochs', type=int, default=50)
     parser.add_argument('--n_gpu', type=int, default=1)
     parser.add_argument('--n_classes', type=int, default=3)
 
-    # Multi-Task Fusion 파라미터
+    # Multi-Task Fusion 특화 파라미터
     parser.add_argument('--max_segments', type=int, default=None, help='Maximum number of paragraph segments per speaker (None = use all)')
     parser.add_argument('--is_train', action='store_true', default=False)
     parser.add_argument('--ckpt_path', type=str, default=None, help='Path to checkpoint file for testing')
@@ -470,7 +514,7 @@ if __name__ == "__main__":
     parser.add_argument('--pretrained_paragraph_ckpt', type=str, default=None, help='Path to pretrained paragraph speaker fusion model checkpoint')
     parser.add_argument('--pretrained_ddk_ckpt', type=str, default=None, help='Path to pretrained DDK speaker fusion model checkpoint')
     parser.add_argument('--pretrained_mpt_ckpt', type=str, default=None, help='Path to pretrained MPT speaker fusion model checkpoint')
-    parser.add_argument('--freeze_encoder', action='store_true', default=True, help='Freeze Whisper Encoder and post-processing layer (only train fusion layers)')
+    parser.add_argument('--freeze_encoder', action='store_true', default=False, help='Freeze Whisper Encoder and post-processing layer (only train fusion layers)')
 
     # 실험 조직화를 위한 파라미터들
     parser.add_argument('--is_multi_task', action='store_true', default=True, help='Whether this is a multi-task experiment')
