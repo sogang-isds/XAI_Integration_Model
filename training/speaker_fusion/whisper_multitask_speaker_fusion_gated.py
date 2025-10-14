@@ -27,7 +27,7 @@ class GatedFusionModule(torch.nn.Module):
 
     기존 방법들과의 차이:
     - Weighted Sum: 가중치 합=1로 제한 → 신호 약화
-    - Cross-Attention: 복잡한 구조, 학습 불안정
+    - Self-Attention: 복잡한 구조, 학습 불안정
     - Gated Fusion: 각 태스크별 독립적 게이트 + 비선형 융합
     """
     def __init__(self, embed_dim=256, dropout=0.1):
@@ -500,7 +500,7 @@ if __name__ == "__main__":
         └── task_multitask/
             ├── multitask_fusion/              # 기존 Concat + FC
             ├── multitask_adaptive/            # Weighted Sum (실패)
-            ├── multitask_cross_attn/          # Cross-Attention
+            ├── multitask_self_attn/           # Self-Attention
             └── multitask_gated/               # Gated Fusion (새로운 방법)
                 └── exp_20251001_xxx/
     """
