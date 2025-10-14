@@ -18,9 +18,9 @@ from training_utils import (
 from model_components import BaseWhisperModel, AttentionPooling
 
 
-class CrossTaskAttention(torch.nn.Module):
+class TaskSelfAttention(torch.nn.Module):
     """
-    태스크 간 상호작용을 학습하는 Cross-Task Attention 모듈
+    태스크 간 상호작용을 학습하는 Task Self-Attention 모듈
 
     Self-Attention을 통해 Paragraph, DDK, MPT 태스크 간의 관계를 학습하고
     각 태스크가 서로에게 영향을 주는 방식으로 융합합니다.
@@ -76,19 +76,19 @@ class CrossTaskAttention(torch.nn.Module):
         return fused_embedding, attn_weights
 
 
-class MultiTaskSpeakerFusionCrossAttentionModel(BaseWhisperModel):
+class MultiTaskSpeakerFusionSelfAttentionModel(BaseWhisperModel):
     """
-    Multi-Task Speaker Fusion 모델 with Cross-Task Attention
+    Multi-Task Speaker Fusion 모델 with Task Self-Attention
     (Paragraph + DDK + MPT)
 
     아키텍처:
     1. Paragraph segments -> Whisper Encoder -> Attention Pooling -> Task Embedding [256]
     2. DDK tasks (4개) -> Whisper Encoder -> Attention Pooling -> Task Embedding [256]
     3. MPT tasks (3개) -> Whisper Encoder -> Attention Pooling -> Task Embedding [256]
-    4. Stack [3, 256] -> Cross-Task Attention -> Fused Embedding [256] -> Classifier
+    4. Stack [3, 256] -> Task Self-Attention -> Fused Embedding [256] -> Classifier
 
     개선 사항:
-    - Cross-Task Attention으로 태스크 간 상호작용 학습
+    - Task Self-Attention으로 태스크 간 상호작용 학습
     - Multi-Head Attention으로 다양한 관점에서 태스크 관계 파악
     - Residual Connection + Layer Norm으로 안정적인 학습
     - Mean Pooling으로 정보 손실 최소화
@@ -112,8 +112,8 @@ class MultiTaskSpeakerFusionCrossAttentionModel(BaseWhisperModel):
             input_dim=256,
             hidden_dim=128
         )
-        # Cross-Task Attention Module
-        self.cross_task_attention = CrossTaskAttention(
+        # Task Self-Attention Module
+        self.task_self_attention = TaskSelfAttention(
             embed_dim=256,
             num_heads=4,
             dropout=0.1
@@ -360,7 +360,7 @@ class MultiTaskSpeakerFusionCrossAttentionModel(BaseWhisperModel):
         mpt_lengths = torch.tensor([3] * batch_size, device=self.device)
         mpt_task_embedding, _ = self.mpt_attention_pooling(mpt_embeddings, mpt_lengths)
 
-        # === 4. Cross-Task Attention Fusion ===
+        # === 4. Task Self-Attention Fusion ===
         # Stack task embeddings: (B, 3, 256)
         task_embeddings = torch.stack([
             paragraph_task_embedding,
@@ -368,8 +368,8 @@ class MultiTaskSpeakerFusionCrossAttentionModel(BaseWhisperModel):
             mpt_task_embedding
         ], dim=1)
 
-        # Cross-Task Attention: (B, 3, 256) -> (B, 256)
-        fused_embedding, attn_weights = self.cross_task_attention(task_embeddings)
+        # Task Self-Attention: (B, 3, 256) -> (B, 256)
+        fused_embedding, attn_weights = self.task_self_attention(task_embeddings)
 
         # Classification
         logits = self.classifier(fused_embedding)
@@ -471,12 +471,12 @@ if __name__ == "__main__":
     사용 예시:
 
     # 1. 사전학습 모델 없이 처음부터 학습 (비추천)
-    python training/speaker_fusion/whisper_multitask_speaker_fusion_cross_attention.py --is_train --model_architecture multitask_cross_attn --max_segments 10
+    python training/speaker_fusion/whisper_multitask_speaker_fusion_self_attention.py --is_train --model_architecture multitask_self_attn --max_segments 10
 
     # 2. 사전학습된 Paragraph, DDK, MPT 모델에서 가중치 로딩 + Encoder 동결 (권장)
-    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion_cross_attention.py \
+    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion_self_attention.py \
         --is_train \
-        --model_architecture multitask_cross_attn_freeze \
+        --model_architecture multitask_self_attn_freeze \
         --max_segments 10 \
         --pretrained_paragraph_ckpt checkpoints/speaker_fusion/paragraph/speaker_fusion_freeze/exp_xxx/model.ckpt \
         --pretrained_ddk_ckpt checkpoints/speaker_fusion/task_ddk/ddk_speaker_fusion_freeze/exp_xxx/model.ckpt \
@@ -488,24 +488,24 @@ if __name__ == "__main__":
         --n_gpu 1
 
     # 3. 특정 체크포인트로 테스트
-    python training/speaker_fusion/whisper_multitask_speaker_fusion_cross_attention.py --ckpt_path checkpoints/speaker_fusion/task_multitask/multitask_cross_attn_freeze/exp_xxx/model.ckpt --max_segments 10
+    python training/speaker_fusion/whisper_multitask_speaker_fusion_self_attention.py --ckpt_path checkpoints/speaker_fusion/task_multitask/multitask_self_attn_freeze/exp_xxx/model.ckpt --max_segments 10
 
     # 4. 모든 체크포인트 성능 비교 테스트
-    python training/speaker_fusion/whisper_multitask_speaker_fusion_cross_attention.py --test_all_checkpoints --checkpoint_dir checkpoints/speaker_fusion/task_multitask/multitask_cross_attn_freeze/exp_xxx/ --max_segments 10
+    python training/speaker_fusion/whisper_multitask_speaker_fusion_self_attention.py --test_all_checkpoints --checkpoint_dir checkpoints/speaker_fusion/task_multitask/multitask_self_attn_freeze/exp_xxx/ --max_segments 10
 
     결과 저장 구조:
     checkpoints/
     └── speaker_fusion/
         └── task_multitask/
             ├── multitask_fusion/              # 기존 모델 (Concat + FC)
-            ├── multitask_adaptive/            # Task-Adaptive Weights (실패)
-            └── multitask_cross_attn/          # Cross-Task Attention (새로운 방법)
+            ├── multitask_adaptive/            # Task-Adaptive Weights
+            └── multitask_self_attn/           # Task Self-Attention (새로운 방법)
                 └── exp_20251001_xxx/
 
     test_results/
     └── speaker_fusion/
         └── task_multitask/
-            └── multitask_cross_attn/
+            └── multitask_self_attn/
                 └── exp_20251001_xxx/
     """
     parser = ArgumentParser()
@@ -528,14 +528,14 @@ if __name__ == "__main__":
 
     # 실험 조직화를 위한 파라미터들
     parser.add_argument('--is_multi_task', action='store_true', default=True, help='Whether this is a multi-task experiment')
-    parser.add_argument('--model_architecture', type=str, default='multitask_cross_attn', help='Model architecture name for folder organization')
+    parser.add_argument('--model_architecture', type=str, default='multitask_self_attn', help='Model architecture name for folder organization')
     parser.add_argument('--experiment_id', type=str, default=None, help='Unique experiment ID. If not provided, timestamp-based ID will be generated')
     parser.add_argument('--test_all_checkpoints', action='store_true', default=False, help='Test all checkpoints in the checkpoint directory for performance comparison')
     parser.add_argument('--checkpoint_dir', type=str, default=None, help='Directory containing checkpoints to test (required when using --test_all_checkpoints)')
 
     args = parser.parse_args()
 
-    model = MultiTaskSpeakerFusionCrossAttentionModel(args=args)
+    model = MultiTaskSpeakerFusionSelfAttentionModel(args=args)
 
     # PyTorch 성능 최적화 설정
     torch.set_float32_matmul_precision('medium')
@@ -575,15 +575,15 @@ if __name__ == "__main__":
                 "checkpoint_directory": checkpoint_dir
             },
             "model_details": {
-                "model_type": "Multi-Task Speaker Fusion with Cross-Task Attention (Paragraph + DDK + MPT)",
+                "model_type": "Multi-Task Speaker Fusion with Task Self-Attention (Paragraph + DDK + MPT)",
                 "pretrained_model": "openai/whisper-small",
                 "encoder_trainable": not args.freeze_encoder,
                 "decoder_trainable": False,
-                "fusion_method": "Cross-Task Self-Attention (Multi-Head Attention + FFN + Residual Connection)",
+                "fusion_method": "Task Self-Attention (Multi-Head Attention + FFN + Residual Connection)",
                 "max_paragraph_segments": args.max_segments,
                 "num_ddk_tasks": 4,
                 "num_mpt_tasks": 3,
-                "improvement": "Concat+FC Fusion → Cross-Task Attention (learns task interactions)"
+                "improvement": "Concat+FC Fusion → Task Self-Attention (learns task interactions)"
             },
             "data_preprocessing": {
                 "sampling_rate": 16000,
