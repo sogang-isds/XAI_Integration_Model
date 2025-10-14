@@ -39,7 +39,6 @@ class IntraTaskTemporalModule(torch.nn.Module):
             bidirectional=True,
             dropout=0.1 if num_layers > 1 else 0.0
         )
-
         # BiLSTM output을 원래 차원으로 projection
         self.projection = torch.nn.Sequential(
             torch.nn.Linear(hidden_dim * 2, embed_dim),
@@ -47,7 +46,6 @@ class IntraTaskTemporalModule(torch.nn.Module):
             torch.nn.ReLU(),
             torch.nn.Dropout(0.1)
         )
-
         # Temporal position encoding
         self.use_positional_encoding = True
 
@@ -87,7 +85,6 @@ class IntraTaskTemporalModule(torch.nn.Module):
         packed_input = torch.nn.utils.rnn.pack_padded_sequence(
             embeddings, lengths.cpu(), batch_first=True, enforce_sorted=False
         )
-
         # BiLSTM
         packed_output, (hidden, cell) = self.bilstm(packed_input)
 
@@ -128,7 +125,6 @@ class InterTaskTemporalAlignmentModule(torch.nn.Module):
             dropout=0.1,
             batch_first=True
         )
-
         # Feed-forward network
         self.ffn = torch.nn.Sequential(
             torch.nn.Linear(embed_dim, embed_dim * 4),
@@ -137,7 +133,6 @@ class InterTaskTemporalAlignmentModule(torch.nn.Module):
             torch.nn.Linear(embed_dim * 4, embed_dim),
             torch.nn.Dropout(0.1)
         )
-
         # Layer normalization
         self.norm1 = torch.nn.LayerNorm(embed_dim)
         self.norm2 = torch.nn.LayerNorm(embed_dim)
@@ -186,12 +181,10 @@ class TemporalContextPoolingModule(torch.nn.Module):
             torch.nn.Linear(embed_dim, hidden_dim),
             torch.nn.Tanh()
         )
-
         self.attention_key = torch.nn.Sequential(
             torch.nn.Linear(embed_dim, hidden_dim),
             torch.nn.Tanh()
         )
-
         self.attention_score = torch.nn.Linear(hidden_dim, 1)
 
         # Segment-wise pooling (Early/Mid/Late)
@@ -201,7 +194,6 @@ class TemporalContextPoolingModule(torch.nn.Module):
             torch.nn.ReLU(),
             torch.nn.Dropout(0.1)
         )
-
     def forward(self, temporal_features, lengths):
         """
         Args:
@@ -279,13 +271,11 @@ class TemporalContextAwareFusionModule(torch.nn.Module):
             torch.nn.ReLU(),
             torch.nn.Dropout(0.1)
         )
-
         # Task importance weights
         self.task_importance_net = torch.nn.Sequential(
             torch.nn.Linear(embed_dim * num_tasks, num_tasks),
             torch.nn.Softmax(dim=-1)
         )
-
     def forward(self, task_features_list):
         """
         Args:
@@ -359,7 +349,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
             input_dim=256,
             hidden_dim=128
         )
-
         # DDK/MPT는 간단한 mean pooling 사용 (파일 수가 적어서)
         # 대신 Temporal modeling으로 순서 학습
 
@@ -373,7 +362,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
         self.mpt_temporal = IntraTaskTemporalModule(
             embed_dim=256, hidden_dim=128, num_layers=1
         )
-
         # Inter-Task Temporal Alignment Modules
         self.para_to_ddk_alignment = InterTaskTemporalAlignmentModule(
             embed_dim=256, num_heads=4
@@ -381,7 +369,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
         self.para_to_mpt_alignment = InterTaskTemporalAlignmentModule(
             embed_dim=256, num_heads=4
         )
-
         # Temporal Context Pooling Modules
         self.paragraph_context_pooling = TemporalContextPoolingModule(
             embed_dim=256, hidden_dim=128
@@ -392,12 +379,10 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
         self.mpt_context_pooling = TemporalContextPoolingModule(
             embed_dim=256, hidden_dim=128
         )
-
         # Temporal Context-Aware Fusion Module
         self.tcaf_module = TemporalContextAwareFusionModule(
             embed_dim=256, num_tasks=3
         )
-
         # Classifier는 BaseWhisperModel에서 이미 정의됨 (input_dim=256)
 
         # 테스트용 화자 ID 저장
@@ -489,7 +474,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
                 valid_paragraph_json, valid_complete_files_json, metadata_path, AUDIO_DATA_HOME,
                 max_segments=self.hparams.max_segments
             )
-
             # Class weight 계산 (훈련시에만 필요)
             train_labels = [sample['severity'] for sample in self.train_dataset.samples]
             self.setup_class_weights(train_labels)
@@ -503,7 +487,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
                 test_paragraph_json, test_complete_files_json, metadata_path, AUDIO_DATA_HOME,
                 max_segments=self.hparams.max_segments
             )
-
             # 테스트 데이터셋 통계 출력
             print(f"[Test Dataset] 로딩된 총 화자 수: {len(self.test_dataset.samples)}")
 
@@ -532,7 +515,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
         paragraph_all_segments = paragraph_audios_list.reshape(
             batch_size * max_paragraph_segments, -1
         )
-
         paragraph_audio_list = []
         for i in range(batch_size * max_paragraph_segments):
             audio_sample = paragraph_all_segments[i].squeeze().cpu().numpy()
@@ -604,45 +586,37 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
         paragraph_temporal_features, _ = self.paragraph_temporal(
             paragraph_embeddings, paragraph_lengths
         )
-
         # DDK temporal modeling (모든 샘플이 4개씩 가짐)
         ddk_lengths = torch.tensor([4] * batch_size, device=self.device)
         ddk_temporal_features, _ = self.ddk_temporal(
             ddk_embeddings, ddk_lengths
         )
-
         # MPT temporal modeling (모든 샘플이 3개씩 가짐)
         mpt_lengths = torch.tensor([3] * batch_size, device=self.device)
         mpt_temporal_features, _ = self.mpt_temporal(
             mpt_embeddings, mpt_lengths
         )
-
         # === 3. Inter-Task Temporal Alignment ===
 
         # Paragraph와 DDK 정렬
         ddk_aligned, _ = self.para_to_ddk_alignment(
             ddk_temporal_features, paragraph_temporal_features
         )
-
         # Paragraph와 MPT 정렬
         mpt_aligned, _ = self.para_to_mpt_alignment(
             mpt_temporal_features, paragraph_temporal_features
         )
-
         # === 4. Temporal Context Pooling ===
 
         paragraph_pooled, _ = self.paragraph_context_pooling(
             paragraph_temporal_features, paragraph_lengths
         )
-
         ddk_pooled, _ = self.ddk_context_pooling(
             ddk_aligned, ddk_lengths
         )
-
         mpt_pooled, _ = self.mpt_context_pooling(
             mpt_aligned, mpt_lengths
         )
-
         # === 5. Temporal Context-Aware Fusion ===
 
         task_features = [paragraph_pooled, ddk_pooled, mpt_pooled]
@@ -710,7 +684,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
             pin_memory=True,
             collate_fn=self._collate_fn
         )
-
     def val_dataloader(self):
         return DataLoader(
             self.valid_dataset,
@@ -720,7 +693,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
             pin_memory=True,
             collate_fn=self._collate_fn
         )
-
     def test_dataloader(self):
         return DataLoader(
             self.test_dataset,
@@ -730,7 +702,6 @@ class MultiTaskSpeakerFusionTCAFModel(BaseWhisperModel):
             pin_memory=True,
             collate_fn=self._collate_fn
         )
-
     def _collate_fn(self, batch):
         """
         배치 내 화자들의 Paragraph 세그먼트, DDK 태스크, MPT 태스크를 처리하는 collate 함수
@@ -861,81 +832,102 @@ if __name__ == "__main__":
         ddp_strategy = "auto"
         sync_batchnorm = False
 
-    # 계층적 체크포인트 디렉토리 생성
-    checkpoint_dir, experiment_id = create_checkpoint_directory(
-        task_code="multitask",
-        is_multi_task=args.is_multi_task,
-        model_architecture=args.model_architecture,
-        experiment_id=args.experiment_id,
-        script_path=__file__
-    )
+    # 학습 모드일 때만 체크포인트 디렉토리 생성
 
-    # 추가 메타데이터 정보
-    training_metadata = {
-        "script_name": __file__,
-        "command_line_args": vars(args),
-        "experiment_organization": {
-            "task_code": "multitask",
-            "is_multi_task": args.is_multi_task,
-            "model_architecture": args.model_architecture,
-            "experiment_id": experiment_id,
-            "checkpoint_directory": checkpoint_dir
-        },
-        "model_details": {
-            "model_type": "Multi-Task Speaker Fusion with Temporal Context-Aware Fusion (TCAF) (Paragraph + DDK + MPT)",
-            "pretrained_model": "openai/whisper-small",
-            "encoder_trainable": not args.freeze_encoder,
-            "decoder_trainable": False,
-            "fusion_method": "Temporal Context-Aware Fusion (TCAF)",
-            "max_paragraph_segments": args.max_segments,
-            "num_ddk_tasks": 4,
-            "num_mpt_tasks": 3,
-            "improvement": "시간적 흐름과 순서 정보 활용, Intra/Inter-task temporal modeling, 구간별 차별적 가중치 (Early/Mid/Late), 음성 데이터 특성 특화"
-        },
-        "data_preprocessing": {
-            "sampling_rate": 16000,
-            "max_audio_length_seconds": 30,
-            "padding": "max_length",
-            "truncation": True,
-            "aggregation_level": "speaker"
-        },
-        "task_info": {
-            "paragraph_task": "006",
-            "ddk_tasks": ['002', '003', '004', '005'],
-            "mpt_tasks": ['001', '007', '008'],
-            "task_type": "Multi-Task (Paragraph + DDK + MPT)"
+
+    if args.is_train:
+        # 계층적 체크포인트 디렉토리 생성
+        checkpoint_dir, experiment_id = create_checkpoint_directory(
+            task_code="multitask",
+            is_multi_task=args.is_multi_task,
+            model_architecture=args.model_architecture,
+            experiment_id=args.experiment_id,
+            script_path=__file__
+        )
+        # 추가 메타데이터 정보
+        training_metadata = {
+            "script_name": __file__,
+            "command_line_args": vars(args),
+            "experiment_organization": {
+                "task_code": "multitask",
+                "is_multi_task": args.is_multi_task,
+                "model_architecture": args.model_architecture,
+                "experiment_id": experiment_id,
+                "checkpoint_directory": checkpoint_dir
+            },
+            "model_details": {
+                "model_type": "Multi-Task Speaker Fusion with Temporal Context-Aware Fusion (TCAF) (Paragraph + DDK + MPT)",
+                "pretrained_model": "openai/whisper-small",
+                "encoder_trainable": not args.freeze_encoder,
+                "decoder_trainable": False,
+                "fusion_method": "Temporal Context-Aware Fusion (TCAF)",
+                "max_paragraph_segments": args.max_segments,
+                "num_ddk_tasks": 4,
+                "num_mpt_tasks": 3,
+                "improvement": "시간적 흐름과 순서 정보 활용, Intra/Inter-task temporal modeling, 구간별 차별적 가중치 (Early/Mid/Late), 음성 데이터 특성 특화"
+            },
+            "data_preprocessing": {
+                "sampling_rate": 16000,
+                "max_audio_length_seconds": 30,
+                "padding": "max_length",
+                "truncation": True,
+                "aggregation_level": "speaker"
+            },
+            "task_info": {
+                "paragraph_task": "006",
+                "ddk_tasks": ['002', '003', '004', '005'],
+                "mpt_tasks": ['001', '007', '008'],
+                "task_type": "Multi-Task (Paragraph + DDK + MPT)"
+            }
         }
-    }
 
-    # 파일명에 모델 아키텍처 정보 포함
-    filename_template = f"{args.model_architecture}-{{epoch:02d}}-{{val_macro_acc:.4f}}"
+        # 파일명에 모델 아키텍처 정보 포함
+        filename_template = f"{args.model_architecture}-{{epoch:02d}}-{{val_macro_acc:.4f}}"
 
-    checkpoint_callback = DetailedModelCheckpoint(
-        dirpath=checkpoint_dir,
-        filename=filename_template,
-        save_top_k=5,
-        monitor="val_macro_acc",
-        mode="max",
-        training_metadata=training_metadata
-    )
+        checkpoint_callback = DetailedModelCheckpoint(
+            dirpath=checkpoint_dir,
+            filename=filename_template,
+            save_top_k=5,
+            monitor="val_macro_acc",
+            mode="max",
+            training_metadata=training_metadata
+        )
+        # 실제 trainer 생성
+        trainer = pl.Trainer(
+            max_epochs=args.max_epochs,
+            accelerator="gpu",
+            devices=args.n_gpu,
+            callbacks=[checkpoint_callback],
+            precision="16-mixed",
+            enable_progress_bar=True,
+            enable_model_summary=True,
+            strategy=ddp_strategy,
+            sync_batchnorm=sync_batchnorm,
+            gradient_clip_val=1.0,
+            accumulate_grad_batches=1,
+            log_every_n_steps=10,
+            enable_checkpointing=True
+        )
 
-    # 실제 trainer 생성
-    trainer = pl.Trainer(
-        max_epochs=args.max_epochs,
-        accelerator="gpu",
-        devices=args.n_gpu,
-        callbacks=[checkpoint_callback],
-        precision="16-mixed",
-        enable_progress_bar=True,
-        enable_model_summary=True,
-        strategy=ddp_strategy,
-        sync_batchnorm=sync_batchnorm,
-        gradient_clip_val=1.0,
-        accumulate_grad_batches=1,
-        log_every_n_steps=10,
-        enable_checkpointing=True
-    )
+    else:
+        # 테스트 모드: checkpoint 저장 비활성화
 
+
+        trainer = pl.Trainer(
+            max_epochs=args.max_epochs,
+            accelerator="gpu",
+            devices=args.n_gpu,
+            callbacks=[],
+            precision="16-mixed",
+            enable_progress_bar=True,
+            enable_model_summary=True,
+            strategy=ddp_strategy,
+            sync_batchnorm=sync_batchnorm,
+            gradient_clip_val=1.0,
+            accumulate_grad_batches=1,
+            log_every_n_steps=10,
+            enable_checkpointing=False
+        )
     try:
         if args.is_train:
             # 학습 실행
@@ -947,15 +939,15 @@ if __name__ == "__main__":
                 if is_rank_zero():
                     print("🔍 모든 체크포인트 성능 비교 테스트 모드")
 
-                # 체크포인트 디렉토리 결정
+                # 체크포인트 디렉토리 결정 (테스트 모드에서는 반드시 지정 필요)
                 if args.checkpoint_dir:
                     test_checkpoint_dir = args.checkpoint_dir
                     if is_rank_zero():
                         print(f"사용자 지정 체크포인트 디렉토리: {test_checkpoint_dir}")
                 else:
-                    test_checkpoint_dir = checkpoint_dir
                     if is_rank_zero():
-                        print(f"자동 생성된 체크포인트 디렉토리: {test_checkpoint_dir}")
+                        print("❌ 테스트 모드에서는 --checkpoint_dir 옵션이 필수입니다.")
+                        exit(1)
 
                 checkpoint_files = find_checkpoints_in_directory(test_checkpoint_dir)
                 if checkpoint_files:

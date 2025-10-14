@@ -306,71 +306,90 @@ if __name__ == "__main__":
         ddp_strategy = "auto"
         sync_batchnorm = False
 
-    # 계층적 체크포인트 디렉토리 생성
-    checkpoint_dir, experiment_id = create_checkpoint_directory(
-        task_code=args.task_code,
-        is_multi_task=args.is_multi_task,
-        model_architecture=args.model_architecture,
-        experiment_id=args.experiment_id,
-        script_path=__file__
-    )
+    # 학습 모드일 때만 체크포인트 디렉토리 생성
+    if args.is_train:
+        # 계층적 체크포인트 디렉토리 생성
+        checkpoint_dir, experiment_id = create_checkpoint_directory(
+            task_code=args.task_code,
+            is_multi_task=args.is_multi_task,
+            model_architecture=args.model_architecture,
+            experiment_id=args.experiment_id,
+            script_path=__file__
+        )
 
-    # 추가 메타데이터 정보
-    training_metadata = {
-        "script_name": __file__,
-        "command_line_args": vars(args),
-        "experiment_organization": {
-            "task_code": args.task_code,
-            "is_multi_task": args.is_multi_task,
-            "model_architecture": args.model_architecture,
-            "experiment_id": experiment_id,
-            "checkpoint_directory": checkpoint_dir
-        },
-        "model_details": {
-            "model_type": "Speaker-level Late Fusion with Attention",
-            "pretrained_model": "openai/whisper-small",
-            "encoder_trainable": True,
-            "decoder_trainable": False,
-            "fusion_method": "Attention Pooling",
-            "max_segments": args.max_segments
-        },
-        "data_preprocessing": {
-            "sampling_rate": 16000,
-            "max_audio_length_seconds": 30,
-            "padding": "max_length",
-            "truncation": True,
-            "aggregation_level": "speaker"
+        # 추가 메타데이터 정보
+        training_metadata = {
+            "script_name": __file__,
+            "command_line_args": vars(args),
+            "experiment_organization": {
+                "task_code": args.task_code,
+                "is_multi_task": args.is_multi_task,
+                "model_architecture": args.model_architecture,
+                "experiment_id": experiment_id,
+                "checkpoint_directory": checkpoint_dir
+            },
+            "model_details": {
+                "model_type": "Speaker-level Late Fusion with Attention",
+                "pretrained_model": "openai/whisper-small",
+                "encoder_trainable": True,
+                "decoder_trainable": False,
+                "fusion_method": "Attention Pooling",
+                "max_segments": args.max_segments
+            },
+            "data_preprocessing": {
+                "sampling_rate": 16000,
+                "max_audio_length_seconds": 30,
+                "padding": "max_length",
+                "truncation": True,
+                "aggregation_level": "speaker"
+            }
         }
-    }
 
-    # 파일명에 모델 아키텍처 정보 포함
-    filename_template = f"{args.model_architecture}-{{epoch:02d}}-{{val_macro_acc:.4f}}"
+        # 파일명에 모델 아키텍처 정보 포함
+        filename_template = f"{args.model_architecture}-{{epoch:02d}}-{{val_macro_acc:.4f}}"
 
-    checkpoint_callback = DetailedModelCheckpoint(
-        dirpath=checkpoint_dir,
-        filename=filename_template,
-        save_top_k=5,
-        monitor="val_macro_acc",
-        mode="max",
-        training_metadata=training_metadata
-    )
+        checkpoint_callback = DetailedModelCheckpoint(
+            dirpath=checkpoint_dir,
+            filename=filename_template,
+            save_top_k=5,
+            monitor="val_macro_acc",
+            mode="max",
+            training_metadata=training_metadata
+        )
 
-    # 실제 trainer 생성
-    trainer = pl.Trainer(
-        max_epochs=args.max_epochs,
-        accelerator="gpu",
-        devices=args.n_gpu,
-        callbacks=[checkpoint_callback],
-        precision="16-mixed",
-        enable_progress_bar=True,
-        enable_model_summary=True,
-        strategy=ddp_strategy,
-        sync_batchnorm=sync_batchnorm,
-        gradient_clip_val=1.0,
-        accumulate_grad_batches=1,
-        log_every_n_steps=10,
-        enable_checkpointing=True
-    )
+        # 실제 trainer 생성 (학습 모드)
+        trainer = pl.Trainer(
+            max_epochs=args.max_epochs,
+            accelerator="gpu",
+            devices=args.n_gpu,
+            callbacks=[checkpoint_callback],
+            precision="16-mixed",
+            enable_progress_bar=True,
+            enable_model_summary=True,
+            strategy=ddp_strategy,
+            sync_batchnorm=sync_batchnorm,
+            gradient_clip_val=1.0,
+            accumulate_grad_batches=1,
+            log_every_n_steps=10,
+            enable_checkpointing=True
+        )
+    else:
+        # 테스트 모드: checkpoint 저장 비활성화
+        trainer = pl.Trainer(
+            max_epochs=args.max_epochs,
+            accelerator="gpu",
+            devices=args.n_gpu,
+            callbacks=[],
+            precision="16-mixed",
+            enable_progress_bar=True,
+            enable_model_summary=True,
+            strategy=ddp_strategy,
+            sync_batchnorm=sync_batchnorm,
+            gradient_clip_val=1.0,
+            accumulate_grad_batches=1,
+            log_every_n_steps=10,
+            enable_checkpointing=False
+        )
 
     try:
         if args.is_train:

@@ -39,13 +39,11 @@ class DynamicTaskAttentionModule(torch.nn.Module):
             torch.nn.ReLU(),
             torch.nn.Dropout(0.1)
         )
-
         # Query Network: Global context로부터 query 생성
         self.query_net = torch.nn.Sequential(
             torch.nn.Linear(hidden_dim, hidden_dim),
             torch.nn.Tanh()
         )
-
         # Task-Specific Key Networks: 각 태스크별 key 생성
         self.task_key_nets = torch.nn.ModuleList([
             torch.nn.Sequential(
@@ -58,7 +56,6 @@ class DynamicTaskAttentionModule(torch.nn.Module):
         self.attention_score_net = torch.nn.Sequential(
             torch.nn.Linear(hidden_dim, 1)
         )
-
         # Task Enhancement Networks: 각 태스크를 self-enhancement
         self.task_enhancement_nets = torch.nn.ModuleList([
             torch.nn.Sequential(
@@ -76,7 +73,6 @@ class DynamicTaskAttentionModule(torch.nn.Module):
             torch.nn.Linear(embed_dim // 4, embed_dim),
             torch.nn.Sigmoid()
         )
-
         # Final Fusion Network
         self.final_fusion = torch.nn.Sequential(
             torch.nn.Linear(embed_dim, embed_dim),
@@ -84,7 +80,6 @@ class DynamicTaskAttentionModule(torch.nn.Module):
             torch.nn.ReLU(),
             torch.nn.Dropout(0.1)
         )
-
     def forward(self, task_embeddings):
         """
         Args:
@@ -187,26 +182,22 @@ class MultiTaskSpeakerFusionDTSAModel(BaseWhisperModel):
             input_dim=256,
             hidden_dim=128
         )
-
         # DDK용 Attention Pooling
         self.ddk_attention_pooling = AttentionPooling(
             input_dim=256,
             hidden_dim=128
         )
-
         # MPT용 Attention Pooling
         self.mpt_attention_pooling = AttentionPooling(
             input_dim=256,
             hidden_dim=128
         )
-
         # Dynamic Task-Specific Attention Module
         self.dtsa_module = DynamicTaskAttentionModule(
             embed_dim=256,
             hidden_dim=128,
             num_tasks=3
         )
-
         # Classifier는 BaseWhisperModel에서 이미 정의됨 (input_dim=256)
 
         # 테스트용 화자 ID 저장
@@ -316,7 +307,6 @@ class MultiTaskSpeakerFusionDTSAModel(BaseWhisperModel):
                 valid_paragraph_json, valid_complete_files_json, metadata_path, AUDIO_DATA_HOME,
                 max_segments=self.hparams.max_segments
             )
-
             # Class weight 계산 (훈련시에만 필요)
             train_labels = [sample['severity'] for sample in self.train_dataset.samples]
             self.setup_class_weights(train_labels)
@@ -330,7 +320,6 @@ class MultiTaskSpeakerFusionDTSAModel(BaseWhisperModel):
                 test_paragraph_json, test_complete_files_json, metadata_path, AUDIO_DATA_HOME,
                 max_segments=self.hparams.max_segments
             )
-
             # 테스트 데이터셋 통계 출력
             print(f"[Test Dataset] 로딩된 총 화자 수: {len(self.test_dataset.samples)}")
 
@@ -357,7 +346,6 @@ class MultiTaskSpeakerFusionDTSAModel(BaseWhisperModel):
         paragraph_all_segments = paragraph_audios_list.reshape(
             batch_size * max_paragraph_segments, -1
         )
-
         # Feature extraction - Paragraph
         paragraph_audio_list = []
         for i in range(batch_size * max_paragraph_segments):
@@ -518,7 +506,6 @@ class MultiTaskSpeakerFusionDTSAModel(BaseWhisperModel):
             pin_memory=True,
             collate_fn=self._collate_fn
         )
-
     def val_dataloader(self):
         return DataLoader(
             self.valid_dataset,
@@ -528,7 +515,6 @@ class MultiTaskSpeakerFusionDTSAModel(BaseWhisperModel):
             pin_memory=True,
             collate_fn=self._collate_fn
         )
-
     def test_dataloader(self):
         return DataLoader(
             self.test_dataset,
@@ -538,7 +524,6 @@ class MultiTaskSpeakerFusionDTSAModel(BaseWhisperModel):
             pin_memory=True,
             collate_fn=self._collate_fn
         )
-
     def _collate_fn(self, batch):
         """
         배치 내 화자들의 Paragraph 세그먼트, DDK 태스크, MPT 태스크를 처리하는 collate 함수
@@ -667,81 +652,102 @@ if __name__ == "__main__":
         ddp_strategy = "auto"
         sync_batchnorm = False
 
-    # 계층적 체크포인트 디렉토리 생성
-    checkpoint_dir, experiment_id = create_checkpoint_directory(
-        task_code="multitask",
-        is_multi_task=args.is_multi_task,
-        model_architecture=args.model_architecture,
-        experiment_id=args.experiment_id,
-        script_path=__file__
-    )
+    # 학습 모드일 때만 체크포인트 디렉토리 생성
 
-    # 추가 메타데이터 정보
-    training_metadata = {
-        "script_name": __file__,
-        "command_line_args": vars(args),
-        "experiment_organization": {
-            "task_code": "multitask",
-            "is_multi_task": args.is_multi_task,
-            "model_architecture": args.model_architecture,
-            "experiment_id": experiment_id,
-            "checkpoint_directory": checkpoint_dir
-        },
-        "model_details": {
-            "model_type": "Multi-Task Speaker Fusion with Dynamic Task-Specific Attention (DTSA) (Paragraph + DDK + MPT)",
-            "pretrained_model": "openai/whisper-small",
-            "encoder_trainable": not args.freeze_encoder,
-            "decoder_trainable": False,
-            "fusion_method": "Dynamic Task-Specific Attention (DTSA)",
-            "max_paragraph_segments": args.max_segments,
-            "num_ddk_tasks": 4,
-            "num_mpt_tasks": 3,
-            "improvement": "샘플별 동적 태스크 중요도 계산, Global context 기반 Query-Key attention, Task-aware feature enhancement, Multi-scale fusion"
-        },
-        "data_preprocessing": {
-            "sampling_rate": 16000,
-            "max_audio_length_seconds": 30,
-            "padding": "max_length",
-            "truncation": True,
-            "aggregation_level": "speaker"
-        },
-        "task_info": {
-            "paragraph_task": "006",
-            "ddk_tasks": ['002', '003', '004', '005'],
-            "mpt_tasks": ['001', '007', '008'],
-            "task_type": "Multi-Task (Paragraph + DDK + MPT)"
+
+    if args.is_train:
+        # 계층적 체크포인트 디렉토리 생성
+        checkpoint_dir, experiment_id = create_checkpoint_directory(
+            task_code="multitask",
+            is_multi_task=args.is_multi_task,
+            model_architecture=args.model_architecture,
+            experiment_id=args.experiment_id,
+            script_path=__file__
+        )
+        # 추가 메타데이터 정보
+        training_metadata = {
+            "script_name": __file__,
+            "command_line_args": vars(args),
+            "experiment_organization": {
+                "task_code": "multitask",
+                "is_multi_task": args.is_multi_task,
+                "model_architecture": args.model_architecture,
+                "experiment_id": experiment_id,
+                "checkpoint_directory": checkpoint_dir
+            },
+            "model_details": {
+                "model_type": "Multi-Task Speaker Fusion with Dynamic Task-Specific Attention (DTSA) (Paragraph + DDK + MPT)",
+                "pretrained_model": "openai/whisper-small",
+                "encoder_trainable": not args.freeze_encoder,
+                "decoder_trainable": False,
+                "fusion_method": "Dynamic Task-Specific Attention (DTSA)",
+                "max_paragraph_segments": args.max_segments,
+                "num_ddk_tasks": 4,
+                "num_mpt_tasks": 3,
+                "improvement": "샘플별 동적 태스크 중요도 계산, Global context 기반 Query-Key attention, Task-aware feature enhancement, Multi-scale fusion"
+            },
+            "data_preprocessing": {
+                "sampling_rate": 16000,
+                "max_audio_length_seconds": 30,
+                "padding": "max_length",
+                "truncation": True,
+                "aggregation_level": "speaker"
+            },
+            "task_info": {
+                "paragraph_task": "006",
+                "ddk_tasks": ['002', '003', '004', '005'],
+                "mpt_tasks": ['001', '007', '008'],
+                "task_type": "Multi-Task (Paragraph + DDK + MPT)"
+            }
         }
-    }
 
-    # 파일명에 모델 아키텍처 정보 포함
-    filename_template = f"{args.model_architecture}-{{epoch:02d}}-{{val_macro_acc:.4f}}"
+        # 파일명에 모델 아키텍처 정보 포함
+        filename_template = f"{args.model_architecture}-{{epoch:02d}}-{{val_macro_acc:.4f}}"
 
-    checkpoint_callback = DetailedModelCheckpoint(
-        dirpath=checkpoint_dir,
-        filename=filename_template,
-        save_top_k=5,
-        monitor="val_macro_acc",
-        mode="max",
-        training_metadata=training_metadata
-    )
+        checkpoint_callback = DetailedModelCheckpoint(
+            dirpath=checkpoint_dir,
+            filename=filename_template,
+            save_top_k=5,
+            monitor="val_macro_acc",
+            mode="max",
+            training_metadata=training_metadata
+        )
+        # 실제 trainer 생성
+        trainer = pl.Trainer(
+            max_epochs=args.max_epochs,
+            accelerator="gpu",
+            devices=args.n_gpu,
+            callbacks=[checkpoint_callback],
+            precision="16-mixed",
+            enable_progress_bar=True,
+            enable_model_summary=True,
+            strategy=ddp_strategy,
+            sync_batchnorm=sync_batchnorm,
+            gradient_clip_val=1.0,
+            accumulate_grad_batches=1,
+            log_every_n_steps=10,
+            enable_checkpointing=True
+        )
 
-    # 실제 trainer 생성
-    trainer = pl.Trainer(
-        max_epochs=args.max_epochs,
-        accelerator="gpu",
-        devices=args.n_gpu,
-        callbacks=[checkpoint_callback],
-        precision="16-mixed",
-        enable_progress_bar=True,
-        enable_model_summary=True,
-        strategy=ddp_strategy,
-        sync_batchnorm=sync_batchnorm,
-        gradient_clip_val=1.0,
-        accumulate_grad_batches=1,
-        log_every_n_steps=10,
-        enable_checkpointing=True
-    )
+    else:
+        # 테스트 모드: checkpoint 저장 비활성화
 
+
+        trainer = pl.Trainer(
+            max_epochs=args.max_epochs,
+            accelerator="gpu",
+            devices=args.n_gpu,
+            callbacks=[],
+            precision="16-mixed",
+            enable_progress_bar=True,
+            enable_model_summary=True,
+            strategy=ddp_strategy,
+            sync_batchnorm=sync_batchnorm,
+            gradient_clip_val=1.0,
+            accumulate_grad_batches=1,
+            log_every_n_steps=10,
+            enable_checkpointing=False
+        )
     try:
         if args.is_train:
             # 학습 실행
@@ -753,15 +759,15 @@ if __name__ == "__main__":
                 if is_rank_zero():
                     print("🔍 모든 체크포인트 성능 비교 테스트 모드")
 
-                # 체크포인트 디렉토리 결정
+                # 체크포인트 디렉토리 결정 (테스트 모드에서는 반드시 지정 필요)
                 if args.checkpoint_dir:
                     test_checkpoint_dir = args.checkpoint_dir
                     if is_rank_zero():
                         print(f"사용자 지정 체크포인트 디렉토리: {test_checkpoint_dir}")
                 else:
-                    test_checkpoint_dir = checkpoint_dir
                     if is_rank_zero():
-                        print(f"자동 생성된 체크포인트 디렉토리: {test_checkpoint_dir}")
+                        print("❌ 테스트 모드에서는 --checkpoint_dir 옵션이 필수입니다.")
+                        exit(1)
 
                 checkpoint_files = find_checkpoints_in_directory(test_checkpoint_dir)
                 if checkpoint_files:

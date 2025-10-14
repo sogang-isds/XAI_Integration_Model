@@ -287,8 +287,10 @@ class BaseWhisperModel(pl.LightningModule):
         micro_f1 = test_metrics_result['test_micro_f1']
 
         # 성능 지표 출력 (프로젝트 규칙 #5)
+        # Speaker Fusion 모델인 경우 "화자별"로 표시
+        aggregation_level = "화자별" if hasattr(self, 'attention_pooling') else "파일별"
         print(f"\n{'='*60}")
-        print(f"📊 테스트 성능 평가 (파일별)")
+        print(f"📊 테스트 성능 평가 ({aggregation_level})")
         print(f"{'='*60}")
         print(f"Test Macro Acc: {macro_acc:.4f}, Test Micro Acc: {micro_acc:.4f}")
         print(f"Test Macro F1: {macro_f1:.4f}, Test Micro F1: {micro_f1:.4f}")
