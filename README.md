@@ -4,7 +4,9 @@ Whisper 모델을 활용한 음성 인식 기반 발화 장애 분류 프로젝�
 
 ## 프로젝트 개요
 
-이 프로젝트는 Whisper 모델을 활용하여 DDK(Diadochokinetic), MPT(Maximum Phonation Time), 문단읽기, 단어읽기 등 다양한 음성 태스크에서 발화 장애를 분류하는 모델을 제공합니다.
+이 프로젝트는 Whisper 모델을 활용하여 DDK(Diadochokinetic), MPT(Maximum Phonation Time), 문단읽기, 단어읽기 등 다양한 음성 태스크에서 마비말장애(Dysarthria)를 분류하는 모델을 제공합니다.
+
+**방법론 상세 설명**: [METHODOLOGY.md](docs/METHODOLOGY.md)에서 Multi-Input Multi-Instance Learning 접근 방식, 모델 아키텍처, 데이터 구조에 대한 자세한 내용을 확인하실 수 있습니다.
 
 ### 주요 태스크
 
@@ -109,18 +111,19 @@ python whisper_inference.py
 
 ```
 XAI_Integration_Model/
-├── main.py                    # 메인 실행 파일
+├── docs/                      # 문서
+│   └── METHODOLOGY.md        # 방법론 상세 설명
+├── training/                  # 학습 스크립트
+│   ├── single_file/          # 단일 파일 학습
+│   └── speaker_fusion/       # 화자 레벨 융합 학습
 ├── dataset.py                 # 데이터셋 관리
-├── whisper_ddk_model.py       # DDK 태스크 모델
-├── whisper_paragraph_model.py # 문단읽기 태스크 모델
-├── whisper_inference.py       # 음성 인식 추론
-├── test.py                    # 모델 테스트
-├── get_features.py            # 특징 추출
-├── confusion_matrix.py        # 성능 평가
+├── model_components.py        # 모델 컴포넌트
+├── training_utils.py          # 학습 유틸리티
 ├── common.py                  # 공통 유틸리티
 ├── pyproject.toml            # 프로젝트 설정 및 의존성
 ├── uv.lock                   # 의존성 잠금 파일
-└── README.md                 # 프로젝트 문서
+├── README.md                 # 프로젝트 문서 (본 파일)
+└── GUIDELINES.md                 # 개발 규칙 및 가이드라인
 ```
 
 ## 주요 의존성
@@ -135,37 +138,28 @@ XAI_Integration_Model/
 
 ## 개발 가이드라인
 
-### 패키지 관리
-- **반드시 `uv add` 명령어를 사용하여 새로운 패키지를 설치하세요**
-- `pip install`은 사용하지 마세요
+자세한 개발 규칙 및 가이드라인은 [GUIDELINES.md](GUIDELINES.md)를 참조하세요.
 
+### 주요 규칙 요약
+
+**패키지 관리**: 반드시 `uv add` 명령어 사용
 ```bash
-# ✅ 올바른 방법
 uv add package-name
-
-# ❌ 잘못된 방법
-pip install package-name
 ```
 
-### Git 커밋 메시지 규칙
-- 커밋 메시지에 불필요한 메타 정보를 포함하지 마세요
-- 다음 형식을 따르세요:
-
+**Git 커밋 메시지**: 불필요한 메타 정보 포함 금지
 ```
 타입: 간결한 설명
 
-- 변경사항 1
-- 변경사항 2
+- 변경사항 설명
 ```
 
-**커밋 타입:**
-- `feat`: 새로운 기능 추가
-- `fix`: 버그 수정
-- `docs`: 문서 수정
-- `style`: 코드 포맷팅
-- `refactor`: 코드 리팩토링
-- `test`: 테스트 코드
-- `chore`: 빌드 업무, 패키지 매니저 설정
+**Python 실행 환경**: 반드시 프로젝트 가상환경 사용
+```bash
+source .venv/bin/activate && python script.py
+```
+
+**모델 성능 평가**: 반드시 macro accuracy와 micro accuracy 출력
 
 ## 문제 해결
 
