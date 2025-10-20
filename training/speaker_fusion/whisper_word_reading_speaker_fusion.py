@@ -297,9 +297,11 @@ if __name__ == "__main__":
 
     # DDP 전략 설정
     if args.n_gpu > 1:
+        # freeze_encoder 사용 시 일부 파라미터가 사용되지 않을 수 있으므로 find_unused_parameters=True
+        freeze_encoder = getattr(args, 'freeze_encoder', False)
         ddp_strategy = DDPStrategy(
-            find_unused_parameters=False,
-            static_graph=True
+            find_unused_parameters=freeze_encoder,  # freeze 시 True
+            static_graph=not freeze_encoder  # freeze 시 False
         )
         sync_batchnorm = True
     else:

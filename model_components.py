@@ -514,25 +514,31 @@ class BaseWhisperModel(pl.LightningModule):
             print(f"   - Whisper Encoder: {sum(1 for k in pretrained_weights if 'encoder' in k)} 개")
             print(f"   - Post-processing Layer: {sum(1 for k in pretrained_weights if 'post_whisper_layer' in k)} 개")
 
-            if freeze_encoder:
+        # 파라미터 동결은 모든 rank에서 실행되어야 함 (DDP 호환성)
+        if freeze_encoder:
+            if is_rank_zero():
                 print(f"\n🔒 Whisper Encoder 파라미터 동결")
-                # Encoder 동결
-                for name, param in self.whisper_model.encoder.named_parameters():
-                    param.requires_grad = False
 
-                # Post-processing layer도 동결
-                for name, param in self.post_whisper_layer.named_parameters():
-                    param.requires_grad = False
+            # Encoder 동결
+            for name, param in self.whisper_model.encoder.named_parameters():
+                param.requires_grad = False
 
-                # 학습 가능한 파라미터 수 출력
+            # Post-processing layer도 동결
+            for name, param in self.post_whisper_layer.named_parameters():
+                param.requires_grad = False
+
+            # 학습 가능한 파라미터 수 출력 (rank 0만)
+            if is_rank_zero():
                 trainable_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
                 total_params = sum(p.numel() for p in self.parameters())
                 print(f"\n📊 모델 파라미터 통계:")
                 print(f"   - 전체 파라미터: {total_params:,}")
                 print(f"   - 학습 가능 파라미터: {trainable_params:,} ({100*trainable_params/total_params:.2f}%)")
-            else:
+        else:
+            if is_rank_zero():
                 print(f"\n🔓 Whisper Encoder 파라미터 학습 가능 (Fine-tuning)")
 
+        if is_rank_zero():
             print(f"{'='*60}\n")
 
     def configure_optimizers(self):
