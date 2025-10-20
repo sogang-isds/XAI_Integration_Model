@@ -625,7 +625,7 @@ if __name__ == "__main__":
     parser.add_argument('--pretrained_paragraph_ckpt', type=str, default=None, help='Path to pretrained paragraph speaker fusion model checkpoint')
     parser.add_argument('--pretrained_ddk_ckpt', type=str, default=None, help='Path to pretrained DDK speaker fusion model checkpoint')
     parser.add_argument('--pretrained_mpt_ckpt', type=str, default=None, help='Path to pretrained MPT speaker fusion model checkpoint')
-    parser.add_argument('--freeze_encoder', action='store_true', default=True, help='Freeze Whisper Encoder and post-processing layer (only train fusion layers)')
+    parser.add_argument('--freeze_encoder', action='store_true', help='Freeze Whisper Encoder and post-processing layer (only train fusion layers)')
 
     # 실험 조직화를 위한 파라미터들
     parser.add_argument('--is_multi_task', action='store_true', default=True, help='Whether this is a multi-task experiment')
