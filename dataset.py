@@ -423,6 +423,171 @@ class ParagraphDataset(Dataset):
         return audio, label
 
 
+class WordReadingDataset(Dataset):
+    def __init__(self, json_path, metadata_path, base_audio_path):
+        """
+        단어읽기 태스크(009)용 데이터셋
+        json_path: 분할된 윈도우 JSON 파일 경로
+        metadata_path: 화자 메타데이터 JSON 파일 경로
+        base_audio_path: 오디오 파일 베이스 경로
+        """
+        # 윈도우 데이터 로드
+        with open(json_path, 'r', encoding='utf-8') as f:
+            self.window_data = json.load(f)
+
+        # 메타데이터 로드
+        with open(metadata_path, 'r', encoding='utf-8') as f:
+            self.metadata = json.load(f)
+
+        self.base_audio_path = base_audio_path
+
+        # 모든 윈도우 정보를 리스트로 변환
+        self.samples = []
+        for speaker_id, windows in self.window_data['speaker'].items():
+            if speaker_id in self.metadata:
+                severity = self.metadata[speaker_id]['severity']
+                for window in windows:
+                    self.samples.append({
+                        'speaker_id': speaker_id,
+                        'window': window,
+                        'severity': severity
+                    })
+
+        # DDP 환경에서는 rank 0에서만 출력
+        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
+            # 데이터셋 종류 확인 (파일명에서 추출)
+            dataset_type = "Unknown"
+            if "train" in json_path:
+                dataset_type = "Training"
+            elif "valid" in json_path:
+                dataset_type = "Validation"
+            elif "test" in json_path:
+                dataset_type = "Test"
+
+            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} windows from {len(self.window_data['speaker'])} speakers")
+
+            # 심각도 분포 출력
+            severity_counts = {}
+            for sample in self.samples:
+                severity = sample['severity']
+                severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+            # 심각도 라벨명과 함께 출력
+            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
+            print(f"[{dataset_type} Dataset] Severity distribution:")
+            for severity_code, count in sorted(severity_counts.items()):
+                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
+                print(f"  {severity_code}({severity_name}): {count} samples")
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        sample = self.samples[idx]
+        window = sample['window']
+
+        # 오디오 파일 경로 구성
+        audio_path = os.path.join(self.base_audio_path, window['wav_file'])
+
+        # 오디오 로드 및 전처리
+        audio = prepare_data(audio_path, pad_size=15)
+
+        # 라벨
+        label = torch.tensor(sample['severity'], dtype=torch.long)
+
+        return audio, label
+
+
+class SpeakerLevelWordReadingDataset(Dataset):
+    """
+    화자 단위 단어읽기 데이터셋 (Late Fusion용)
+    화자별로 여러 윈도우를 하나의 샘플로 제공
+    """
+    def __init__(self, json_path, metadata_path, base_audio_path, max_windows=None):
+        """
+        json_path: 분할된 윈도우 JSON 파일 경로
+        metadata_path: 화자 메타데이터 JSON 파일 경로
+        base_audio_path: 오디오 파일 베이스 경로
+        max_windows: 화자당 최대 윈도우 수 (None이면 모두 사용)
+        """
+        # 윈도우 데이터 로드
+        with open(json_path, 'r', encoding='utf-8') as f:
+            self.window_data = json.load(f)
+
+        # 메타데이터 로드
+        with open(metadata_path, 'r', encoding='utf-8') as f:
+            self.metadata = json.load(f)
+
+        self.base_audio_path = base_audio_path
+        self.max_windows = max_windows
+
+        # 화자별로 샘플 구성
+        self.samples = []
+        for speaker_id, windows in self.window_data['speaker'].items():
+            if speaker_id in self.metadata:
+                severity = self.metadata[speaker_id]['severity']
+
+                # max_windows 적용
+                if self.max_windows is not None:
+                    windows = windows[:self.max_windows]
+
+                self.samples.append({
+                    'speaker_id': speaker_id,
+                    'windows': windows,
+                    'severity': severity
+                })
+
+        # DDP 환경에서는 rank 0에서만 출력
+        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
+            # 데이터셋 종류 확인
+            dataset_type = "Unknown"
+            if "train" in json_path:
+                dataset_type = "Training"
+            elif "valid" in json_path:
+                dataset_type = "Validation"
+            elif "test" in json_path:
+                dataset_type = "Test"
+
+            total_windows = sum(len(s['windows']) for s in self.samples)
+            avg_windows = total_windows / len(self.samples) if len(self.samples) > 0 else 0
+
+            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} speakers with {total_windows} total windows")
+            print(f"[{dataset_type} Dataset] Average windows per speaker: {avg_windows:.2f}")
+            if self.max_windows:
+                print(f"[{dataset_type} Dataset] Maximum windows per speaker: {self.max_windows}")
+
+            # 심각도 분포 출력
+            severity_counts = {}
+            for sample in self.samples:
+                severity = sample['severity']
+                severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
+            print(f"[{dataset_type} Dataset] Severity distribution:")
+            for severity_code, count in sorted(severity_counts.items()):
+                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
+                print(f"  {severity_code}({severity_name}): {count} speakers")
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        sample = self.samples[idx]
+
+        # 화자의 모든 윈도우 로드
+        window_audios = []
+        for window in sample['windows']:
+            audio_path = os.path.join(self.base_audio_path, window['wav_file'])
+            audio = prepare_data(audio_path, pad_size=15)
+            window_audios.append(audio)
+
+        # 라벨
+        label = torch.tensor(sample['severity'], dtype=torch.long)
+
+        # 윈도우들을 리스트로 반환 (collate_fn에서 패딩 처리)
+        return window_audios, label, sample['speaker_id']
+
+
 class SpeakerLevelParagraphDataset(Dataset):
     """
     화자 단위 문단읽기 데이터셋 (Late Fusion용)
