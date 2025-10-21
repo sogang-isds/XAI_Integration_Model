@@ -710,6 +710,7 @@ if __name__ == "__main__":
             save_top_k=5,
             monitor="val_macro_acc",
             mode="max",
+            save_weights_only=True,
             training_metadata=training_metadata
         )
         # 실제 trainer 생성
