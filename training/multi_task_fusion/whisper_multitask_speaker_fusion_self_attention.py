@@ -529,14 +529,14 @@ if __name__ == "__main__":
         --pretrained_mpt_ckpt checkpoints/speaker_fusion/task_mpt/mpt_speaker_fusion_freeze/exp_xxx/model.ckpt
 
     # 4. 특정 체크포인트로 테스트
-    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion_self_attention.py \
-        --ckpt_path checkpoints/speaker_fusion/task_multitask/multitask_self_attn/exp_xxx/model.ckpt \
+    CUDA_VISIBLE_DEVICES=3 python training/multi_task_fusion/whisper_multitask_speaker_fusion_self_attention.py \
+        --ckpt_path checkpoints/multi_task_fusion/multitask_self_attn/exp_xxx/model.ckpt \
         --max_segments 10
 
     # 5. 모든 체크포인트 성능 비교 테스트
-    CUDA_VISIBLE_DEVICES=3 python training/speaker_fusion/whisper_multitask_speaker_fusion_self_attention.py \
+    CUDA_VISIBLE_DEVICES=3 python training/multi_task_fusion/whisper_multitask_speaker_fusion_self_attention.py \
         --test_all_checkpoints \
-        --checkpoint_dir checkpoints/speaker_fusion/task_multitask/multitask_self_attn/exp_xxx/ \
+        --checkpoint_dir checkpoints/multi_task_fusion/multitask_self_attn/exp_xxx/ \
         --max_segments 10
 
     결과 저장 구조:

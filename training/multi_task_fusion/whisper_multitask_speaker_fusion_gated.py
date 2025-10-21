@@ -489,10 +489,10 @@ if __name__ == "__main__":
         --n_gpu 1
 
     # 2. 특정 체크포인트로 테스트
-    python training/speaker_fusion/whisper_multitask_speaker_fusion_gated.py --ckpt_path checkpoints/speaker_fusion/task_multitask/multitask_gated_freeze/exp_xxx/model.ckpt --max_segments 10
+    python training/multi_task_fusion/whisper_multitask_speaker_fusion_gated.py --ckpt_path checkpoints/multi_task_fusion/multitask_gated_freeze/exp_xxx/model.ckpt --max_segments 10
 
     # 3. 모든 체크포인트 성능 비교 테스트
-    python training/speaker_fusion/whisper_multitask_speaker_fusion_gated.py --test_all_checkpoints --checkpoint_dir checkpoints/speaker_fusion/task_multitask/multitask_gated_freeze/exp_xxx/ --max_segments 10
+    python training/multi_task_fusion/whisper_multitask_speaker_fusion_gated.py --test_all_checkpoints --checkpoint_dir checkpoints/multi_task_fusion/multitask_gated_freeze/exp_xxx/ --max_segments 10
 
     결과 저장 구조:
     checkpoints/
