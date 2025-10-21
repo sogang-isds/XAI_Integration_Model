@@ -4,9 +4,16 @@ import pytorch_lightning as pl
 from pytorch_lightning.strategies import DDPStrategy
 import os
 import sys
+import warnings
 
 # 프로젝트 루트를 Python 경로에 추가
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
+
+# torchaudio의 deprecation 경고 억제
+# 이 경고들은 torchaudio 2.9의 내부 구현 변경에 대한 것으로, 현재 코드에는 영향 없음
+# 참고: https://github.com/pytorch/audio/issues/3902
+warnings.filterwarnings('ignore', message='.*StreamingMediaDecoder.*', category=UserWarning)
+warnings.filterwarnings('ignore', message='.*torchcodec.*', category=UserWarning)
 
 from argparse import ArgumentParser
 from dataset import Dataset
@@ -156,10 +163,9 @@ class MultiTaskAllTasksDataset(Dataset):
                 dataset_type = "Test"
 
             print(f"\n[{dataset_type} Dataset] MultiTaskAllTasks 데이터셋 로딩 완료")
-            print(f"  - 총 화자 수: {len(self.samples)}")
-            print(f"  - 태스크: Paragraph({len(self.paragraph_data['speaker'])}명) + "
-                  f"DDK({len(ddk_task_codes)}개) + MPT({len(mpt_task_codes)}개) + "
-                  f"Word Reading({len(self.word_data['speaker'])}명)")
+            print(f"  - 총 화자 수: {len(self.samples)}명")
+            print(f"  - 화자당 태스크: Paragraph + Word Reading + DDK({len(ddk_task_codes)}개 태스크) + MPT({len(mpt_task_codes)}개 태스크)")
+            print(f"  - 총 태스크 수: {1 + 1 + len(ddk_task_codes) + len(mpt_task_codes)}개 (Paragraph 1개 + Word 1개 + DDK {len(ddk_task_codes)}개 + MPT {len(mpt_task_codes)}개)")
 
             # 심각도별 분포 출력
             from collections import Counter

@@ -211,7 +211,8 @@ class BaseWhisperModel(pl.LightningModule):
 
     def training_step(self, batch, batch_idx):
         loss, y, preds = self._shared_step(batch)
-        self.log("train_loss", loss, on_step=True, on_epoch=True, prog_bar=True)
+        batch_size = y.size(0)
+        self.log("train_loss", loss, on_step=True, on_epoch=True, prog_bar=True, batch_size=batch_size)
         self.train_metrics.update(preds, y)
         return loss
 
@@ -222,7 +223,8 @@ class BaseWhisperModel(pl.LightningModule):
 
     def validation_step(self, batch, batch_idx):
         loss, y, preds = self._shared_step(batch)
-        self.log("val_loss", loss, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True)
+        batch_size = y.size(0)
+        self.log("val_loss", loss, on_step=False, on_epoch=True, prog_bar=True, sync_dist=True, batch_size=batch_size)
         self.val_metrics.update(preds, y)
         self.validation_step_outputs.append({"y": y, "preds": preds})
         return {"val_loss": loss, "y": y, "preds": preds}
