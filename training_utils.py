@@ -86,11 +86,16 @@ def create_checkpoint_directory(task_code, is_multi_task=False, model_architectu
                     relative_path = rel_path
 
     # 기본 구조: checkpoints/[script_relative_path]/task_type/model_architecture/experiment_id/
+    # 단, multi_task_fusion의 경우 task_type 계층 제외: checkpoints/multi_task_fusion/model_architecture/experiment_id/
     base_dir = "checkpoints"
     task_type = task_mapping.get(task_code, f"task_{task_code}")
 
     if relative_path:
-        checkpoint_dir = os.path.join(base_dir, relative_path, task_type, model_architecture, experiment_id)
+        # multi_task_fusion 스크립트의 경우 task_type 계층 제외 (relative_path에 이미 multi_task_fusion 포함됨)
+        if task_code == "multitask":
+            checkpoint_dir = os.path.join(base_dir, relative_path, model_architecture, experiment_id)
+        else:
+            checkpoint_dir = os.path.join(base_dir, relative_path, task_type, model_architecture, experiment_id)
     else:
         # script_path가 없으면 기존 방식 유지
         task_mode = "multi_task" if is_multi_task else "single_task"
@@ -361,8 +366,13 @@ def save_test_results(true_y, pred_y, all_wav_files, macro_acc, micro_acc,
                     relative_path = rel_path
 
     # test_results/[script_relative_path]/task_type/model_architecture/experiment_id/
+    # 단, multi_task_fusion의 경우 task_type 계층 제외: test_results/multi_task_fusion/model_architecture/experiment_id/
     if relative_path:
-        save_dir = os.path.join("test_results", relative_path, task_type, model_architecture, experiment_id)
+        # multi_task_fusion 스크립트의 경우 task_type 계층 제외 (relative_path에 이미 multi_task_fusion 포함됨)
+        if task_code == "multitask":
+            save_dir = os.path.join("test_results", relative_path, model_architecture, experiment_id)
+        else:
+            save_dir = os.path.join("test_results", relative_path, task_type, model_architecture, experiment_id)
     else:
         # script_path가 없으면 기존 방식 유지
         task_mode = "multi_task" if is_multi_task else "single_task"
