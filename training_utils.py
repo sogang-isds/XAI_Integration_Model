@@ -245,10 +245,12 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
         # DataFrame으로 정리하여 출력
         df = pd.DataFrame(results_summary)
 
+        # Test Macro Accuracy 기준으로 내림차순 정렬
+        df_sorted = df.sort_values('test_macro_acc', ascending=False).reset_index(drop=True)
+
         print("\n🏆 성능 순위 (Test Macro Accuracy 기준):")
-        df_sorted = df.sort_values('test_macro_acc', ascending=False)
-        for idx, row in df_sorted.iterrows():
-            rank = list(df_sorted.index).index(idx) + 1
+        # enumerate를 사용하여 순위 계산 (1부터 시작)
+        for rank, (_, row) in enumerate(df_sorted.iterrows(), start=1):
             print(f"  {rank}위. {row['checkpoint']}")
             print(f"      Test Macro Acc: {row['test_macro_acc']:.4f}, Test Micro Acc: {row['test_micro_acc']:.4f}")
             print(f"      Test Macro F1: {row['test_macro_f1']:.4f}, Test Micro F1: {row['test_micro_f1']:.4f}")
@@ -268,18 +270,19 @@ def test_all_checkpoints(trainer, model, checkpoint_files):
                 print(f"      --- 클래스별 정확도 ---")
                 for i, (name, acc) in enumerate(zip(class_names, class_accuracies)):
                     if i < len(class_accuracies):
-                        print(f"      {name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
+                        print(f"      {name}: {acc:.4f} ({cf.diagonal()[i]:.0f}/{cf.sum(axis=1)[i]:.0f})")
             print()  # 빈 줄 추가
 
-        # 최고 성능 체크포인트 정보
+        # 최고 성능 체크포인트 정보 (정렬된 DataFrame의 첫 번째 행)
         best_checkpoint = df_sorted.iloc[0]
         print(f"\n🥇 최고 성능 체크포인트: {best_checkpoint['checkpoint']}")
         print(f"   Test Macro Accuracy: {best_checkpoint['test_macro_acc']:.4f}")
         print(f"   Test Micro Accuracy: {best_checkpoint['test_micro_acc']:.4f}")
 
-        # CSV로 결과 저장
+        # CSV로 결과 저장 (confusion_matrix 컬럼 제외)
         summary_path = os.path.join(os.path.dirname(checkpoint_files[0]), "checkpoint_performance_summary.csv")
-        df_sorted.to_csv(summary_path, index=False, encoding='utf-8')
+        df_to_save = df_sorted.drop(columns=['confusion_matrix'])
+        df_to_save.to_csv(summary_path, index=False, encoding='utf-8')
         print(f"\n💾 성능 요약 저장됨: {summary_path}")
     else:
         print("❌ 유효한 테스트 결과가 없습니다.")
