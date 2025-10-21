@@ -942,3 +942,204 @@ class MPTFusionDataset(Dataset):
         combined_audio = torch.stack(audios, dim=0)
 
         return combined_audio, label, sample['speaker_id']
+
+
+class MultiTaskAllTasksDataset(Dataset):
+    """
+    Multi-Task All Tasks Fusion 데이터셋 (전체 태스크 통합)
+    화자별로 Paragraph 세그먼트, Word Reading 윈도우, DDK 4개 태스크, MPT 3개 태스크를 하나의 샘플로 제공
+
+    포함 태스크:
+    - Paragraph Reading (Task 006)
+    - Word Reading (Task 009)
+    - DDK (Tasks 002, 003, 004, 005)
+    - MPT (Tasks 001, 007, 008)
+    """
+    def __init__(self, paragraph_json, word_json, complete_files_json, metadata_path, base_audio_path,
+                 max_paragraph_segments=None, max_word_windows=None,
+                 ddk_task_codes=['002', '003', '004', '005'],
+                 mpt_task_codes=['001', '007', '008']):
+        """
+        paragraph_json: Paragraph 세그먼트 JSON 파일 경로
+        word_json: Word Reading 윈도우 JSON 파일 경로
+        complete_files_json: complete_files JSON 파일 경로 (DDK + MPT 포함)
+        metadata_path: 화자 메타데이터 JSON 파일 경로
+        base_audio_path: 오디오 파일 베이스 경로
+        max_paragraph_segments: Paragraph 세그먼트 최대 개수 (None이면 모두 사용)
+        max_word_windows: Word Reading 윈도우 최대 개수 (None이면 모두 사용)
+        ddk_task_codes: 사용할 DDK 태스크 코드 리스트
+        mpt_task_codes: 사용할 MPT 태스크 코드 리스트
+        """
+        # Paragraph 세그먼트 데이터 로드
+        with open(paragraph_json, 'r', encoding='utf-8') as f:
+            self.paragraph_data = json.load(f)
+
+        # Word Reading 윈도우 데이터 로드
+        with open(word_json, 'r', encoding='utf-8') as f:
+            self.word_data = json.load(f)
+
+        # complete_files 데이터 로드 (DDK + MPT 포함)
+        with open(complete_files_json, 'r', encoding='utf-8') as f:
+            complete_data = json.load(f)
+
+        # 메타데이터 로드
+        with open(metadata_path, 'r', encoding='utf-8') as f:
+            self.metadata = json.load(f)
+
+        self.base_audio_path = base_audio_path
+        self.max_paragraph_segments = max_paragraph_segments
+        self.max_word_windows = max_word_windows
+        self.ddk_task_codes = ddk_task_codes
+        self.mpt_task_codes = mpt_task_codes
+
+        # Paragraph 세그먼트는 split/006_segments 안에 있음
+        self.paragraph_segments_base = os.path.join(base_audio_path, "split", "006_segments")
+
+        # Word Reading 윈도우는 split/009_segments 안에 있음
+        self.word_windows_base = os.path.join(base_audio_path, "split", "009_segments")
+
+        # DDK 태스크별 화자 데이터 수집
+        speaker_ddk_data = {}
+        for task_code in ddk_task_codes:
+            task_key = f"task_{task_code}"
+            if task_key in complete_data['by_task']:
+                for file_info in complete_data['by_task'][task_key]['files']:
+                    speaker_id = file_info['speaker_id']
+                    if speaker_id not in speaker_ddk_data:
+                        speaker_ddk_data[speaker_id] = {}
+                    speaker_ddk_data[speaker_id][task_code] = file_info
+
+        # MPT 태스크별 화자 데이터 수집
+        speaker_mpt_data = {}
+        for task_code in mpt_task_codes:
+            task_key = f"task_{task_code}"
+            if task_key in complete_data['by_task']:
+                for file_info in complete_data['by_task'][task_key]['files']:
+                    speaker_id = file_info['speaker_id']
+                    if speaker_id not in speaker_mpt_data:
+                        speaker_mpt_data[speaker_id] = {}
+                    speaker_mpt_data[speaker_id][task_code] = file_info
+
+        # Word Reading 화자 데이터 수집
+        speaker_word_data = {}
+        for speaker_id, windows in self.word_data['speaker'].items():
+            speaker_word_data[speaker_id] = windows
+
+        # Paragraph, DDK, MPT, Word Reading 모두 있는 화자만 샘플로 추가
+        self.samples = []
+        for speaker_id, paragraph_segments in self.paragraph_data['speaker'].items():
+            # 모든 태스크가 있는 경우만
+            if (speaker_id in self.metadata and
+                speaker_id in speaker_ddk_data and
+                speaker_id in speaker_mpt_data and
+                speaker_id in speaker_word_data):
+                ddk_tasks = speaker_ddk_data[speaker_id]
+                mpt_tasks = speaker_mpt_data[speaker_id]
+                word_windows = speaker_word_data[speaker_id]
+
+                if (len(ddk_tasks) == len(ddk_task_codes) and
+                    len(mpt_tasks) == len(mpt_task_codes) and
+                    len(word_windows) > 0):  # 모든 태스크가 있는 경우
+                    severity = self.metadata[speaker_id]['severity']
+
+                    # max_segments/windows 적용
+                    if self.max_paragraph_segments is not None:
+                        paragraph_segments = paragraph_segments[:self.max_paragraph_segments]
+
+                    if self.max_word_windows is not None:
+                        word_windows = word_windows[:self.max_word_windows]
+
+                    sample = {
+                        'speaker_id': speaker_id,
+                        'paragraph_segments': paragraph_segments,
+                        'word_windows': word_windows,
+                        'severity': severity
+                    }
+
+                    # DDK 태스크별 파일 경로 추가
+                    for task_code in ddk_task_codes:
+                        audio_path = os.path.join(base_audio_path, ddk_tasks[task_code]['wav'])
+                        sample[f'ddk_task_{task_code}_path'] = audio_path
+
+                    # MPT 태스크별 파일 경로 추가
+                    for task_code in mpt_task_codes:
+                        audio_path = os.path.join(base_audio_path, mpt_tasks[task_code]['wav'])
+                        sample[f'mpt_task_{task_code}_path'] = audio_path
+
+                    self.samples.append(sample)
+
+        # DDP 환경에서는 rank 0에서만 출력
+        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
+            # 데이터셋 종류 확인
+            dataset_type = "Unknown"
+            if "train" in paragraph_json:
+                dataset_type = "Train"
+            elif "valid" in paragraph_json:
+                dataset_type = "Validation"
+            elif "test" in paragraph_json:
+                dataset_type = "Test"
+
+            print(f"\n[{dataset_type} Dataset] MultiTaskAllTasks 데이터셋 로딩 완료")
+            print(f"  - 총 화자 수: {len(self.samples)}명")
+            print(f"  - 화자당 태스크: Paragraph + Word Reading + DDK({len(ddk_task_codes)}개 태스크) + MPT({len(mpt_task_codes)}개 태스크)")
+            print(f"  - 총 태스크 수: {1 + 1 + len(ddk_task_codes) + len(mpt_task_codes)}개 (Paragraph 1개 + Word 1개 + DDK {len(ddk_task_codes)}개 + MPT {len(mpt_task_codes)}개)")
+
+            # 심각도별 분포 출력
+            from collections import Counter
+            severity_counts = Counter([s['severity'] for s in self.samples])
+            severity_names = {0: 'NORMAL', 1: 'MILD-MODERATE', 2: 'SEVERE'}
+            print(f"  - 심각도 분포:")
+            for severity_code in sorted(severity_counts.keys()):
+                count = severity_counts[severity_code]
+                name = severity_names.get(severity_code, f"Unknown({severity_code})")
+                print(f"      {name}: {count}명")
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        sample = self.samples[idx]
+        speaker_id = sample['speaker_id']
+        severity = sample['severity']
+
+        # Paragraph 세그먼트 로드
+        paragraph_audios = []
+        for seg_info in sample['paragraph_segments']:
+            seg_path = os.path.join(self.paragraph_segments_base, seg_info['wav_file'])
+            audio = self._load_audio(seg_path)
+            paragraph_audios.append(audio)
+
+        # Word Reading 윈도우 로드
+        word_audios = []
+        for win_info in sample['word_windows']:
+            win_path = os.path.join(self.word_windows_base, win_info['wav_file'])
+            audio = self._load_audio(win_path)
+            word_audios.append(audio)
+
+        # DDK 태스크 로드
+        ddk_audios = []
+        for task_code in self.ddk_task_codes:
+            audio_path = sample[f'ddk_task_{task_code}_path']
+            audio = self._load_audio(audio_path)
+            ddk_audios.append(audio)
+
+        # MPT 태스크 로드
+        mpt_audios = []
+        for task_code in self.mpt_task_codes:
+            audio_path = sample[f'mpt_task_{task_code}_path']
+            audio = self._load_audio(audio_path)
+            mpt_audios.append(audio)
+
+        return paragraph_audios, word_audios, ddk_audios, mpt_audios, severity, speaker_id
+
+    def _load_audio(self, audio_path):
+        """오디오 파일 로드"""
+        waveform, sample_rate = torchaudio.load(audio_path)
+        # 모노로 변환 (필요시)
+        if waveform.shape[0] > 1:
+            waveform = torch.mean(waveform, dim=0, keepdim=True)
+        # 16kHz로 리샘플링 (필요시)
+        if sample_rate != 16000:
+            resampler = torchaudio.transforms.Resample(sample_rate, 16000)
+            waveform = resampler(waveform)
+        return waveform.squeeze(0)

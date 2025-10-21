@@ -327,7 +327,7 @@ class MultiTaskMultiEncoderModel(BaseWhisperModel):
 
     def setup(self, stage: str):
         # Lazy import to avoid circular dependency
-        from training.multi_task_fusion.whisper_multitask_speaker_fusion_all_tasks import MultiTaskAllTasksDataset
+        from dataset import MultiTaskAllTasksDataset
 
         # AUDIO_DATA_HOME 기준으로 경로 구성
         split_base = os.path.join(AUDIO_DATA_HOME, "split")
