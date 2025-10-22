@@ -9,13 +9,34 @@ import os
 import sys
 import argparse
 import json
+import numpy as np
 from datetime import datetime
 
 # 프로젝트 루트를 Python 경로에 추가
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 from training.multi_task_fusion.whisper_multitask_shared_encoder import MultiTaskAllTasksSpeakerFusionModel
-from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, XAIVisualizer
+from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI, XAIVisualizer
+
+
+def convert_to_serializable(obj):
+    """
+    NumPy 배열, Tensor 등을 JSON 직렬화 가능한 형태로 변환
+    """
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    elif isinstance(obj, torch.Tensor):
+        return obj.cpu().detach().numpy().tolist()
+    elif isinstance(obj, dict):
+        return {key: convert_to_serializable(value) for key, value in obj.items()}
+    elif isinstance(obj, list):
+        return [convert_to_serializable(item) for item in obj]
+    elif isinstance(obj, tuple):
+        return tuple(convert_to_serializable(item) for item in obj)
+    elif isinstance(obj, (np.integer, np.floating)):
+        return obj.item()
+    else:
+        return obj
 
 
 def analyze_single_speaker(
@@ -110,6 +131,7 @@ def analyze_single_speaker(
     attention_xai = AttentionBasedXAI(model)
     perturbation_xai = PerturbationBasedXAI(model)
     gradient_xai = GradientBasedXAI(model)
+    contrastive_xai = ContrastiveXAI(model)
     visualizer = XAIVisualizer(output_dir=output_dir)
 
     # 1. Attention 분석
@@ -150,6 +172,25 @@ def analyze_single_speaker(
     )
     print("✅ Perturbation 분석 완료\n")
 
+    # 4. Decision Boundary 분석 (대조 분석)
+    print("🔍 Decision Boundary 분석 중...")
+    boundary_result = contrastive_xai.analyze_decision_boundary(
+        paragraph_audios,
+        paragraph_length,
+        word_audios,
+        word_length,
+        ddk_audios,
+        mpt_audios,
+        device=device
+    )
+    print("✅ Decision Boundary 분석 완료\n")
+
+    # 5. 결정 경계 시각화
+    visualizer.plot_decision_boundary_sensitivity(
+        boundary_result,
+        save_name=f'decision_boundary_{speaker_id}.png'
+    )
+
     # 4. 개별 리포트 생성
     print("📊 개별 리포트 생성 중...")
     visualizer.create_individual_report(
@@ -160,7 +201,7 @@ def analyze_single_speaker(
     )
     print("✅ 개별 리포트 생성 완료\n")
 
-    # 5. 상세 결과 JSON 저장
+    # 6. 상세 결과 JSON 저장
     detailed_results = {
         'speaker_id': speaker_id,
         'true_label': int(severity),
@@ -176,19 +217,26 @@ def analyze_single_speaker(
             },
             'importance_ranking': gradient_result['importance_ranking']
         },
-        'perturbation_analysis': perturbation_result
+        'perturbation_analysis': perturbation_result,
+        'decision_boundary_analysis': {
+            'original_prediction': boundary_result['original_prediction'],
+            'sensitivity_ranking': boundary_result['sensitivity_ranking']
+        }
     }
+
+    # NumPy 배열 등을 JSON 직렬화 가능한 형태로 변환
+    serializable_results = convert_to_serializable(detailed_results)
 
     json_path = os.path.join(output_dir, f'detailed_analysis_{speaker_id}.json')
     with open(json_path, 'w', encoding='utf-8') as f:
-        json.dump(detailed_results, f, indent=2, ensure_ascii=False)
+        json.dump(serializable_results, f, indent=2, ensure_ascii=False)
     print(f"✅ 상세 결과 저장: {json_path}\n")
 
-    # 6. 결과 요약 출력
-    print_analysis_summary(speaker_id, attention_result, gradient_result, perturbation_result)
+    # 7. 결과 요약 출력
+    print_analysis_summary(speaker_id, attention_result, gradient_result, perturbation_result, boundary_result)
 
 
-def print_analysis_summary(speaker_id, attention_result, gradient_result, perturbation_result):
+def print_analysis_summary(speaker_id, attention_result, gradient_result, perturbation_result, boundary_result):
     """분석 결과 요약 출력"""
     print(f"\n{'='*60}")
     print(f"📋 {speaker_id} 분석 요약")
@@ -217,6 +265,12 @@ def print_analysis_summary(speaker_id, attention_result, gradient_result, pertur
         changed = "🔴 변경됨" if result['prediction_changed'] else "✅ 유지"
         prob_change = result['prob_change'][baseline_pred]
         print(f"   {task} 제거: {changed} (확률 변화: {prob_change:+.4f})")
+    print()
+
+    # Decision Boundary 민감도
+    print("⚡ 결정 경계 민감도 (Decision Boundary):")
+    for task, score in boundary_result['sensitivity_ranking']:
+        print(f"   {task}: {score:.4f}")
     print()
 
     # Attention 주요 발견

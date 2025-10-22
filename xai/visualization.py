@@ -429,3 +429,432 @@ class XAIVisualizer:
         plt.close()
 
         print(f"✅ 개별 리포트 저장: {save_path}")
+
+    # ========================================
+    # Contrastive Analysis 시각화 메서드들
+    # ========================================
+
+    def plot_counterfactual_path(
+        self,
+        cf_result: Dict,
+        save_name: str = 'counterfactual_path.png'
+    ):
+        """
+        Counterfactual 생성 경로 시각화
+
+        Args:
+            cf_result: ContrastiveXAI.generate_counterfactuals()의 결과
+            save_name: 저장 파일명
+        """
+        if not cf_result['success']:
+            print(f"⚠️  Counterfactual 생성 실패로 시각화 건너뜀")
+            return
+
+        history = cf_result['optimization_history']
+        severity_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+
+        fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+
+        # === 1. Target Probability 변화 ===
+        ax = axes[0, 0]
+        iterations = [h['iteration'] for h in history]
+        target_probs = [h['target_prob'] for h in history]
+
+        ax.plot(iterations, target_probs, linewidth=2, color='#FF6B6B', marker='o', markersize=3)
+        ax.axhline(y=0.5, color='gray', linestyle='--', alpha=0.5, label='Decision Threshold')
+        ax.set_xlabel('Iteration', fontsize=11)
+        ax.set_ylabel('Target Class Probability', fontsize=11)
+        ax.set_title('Target Probability over Optimization', fontsize=12, fontweight='bold')
+        ax.grid(alpha=0.3)
+        ax.legend()
+
+        # === 2. Distance 변화 ===
+        ax = axes[0, 1]
+        distances = [h['distance'] for h in history]
+
+        ax.plot(iterations, distances, linewidth=2, color='#4ECDC4', marker='s', markersize=3)
+        ax.set_xlabel('Iteration', fontsize=11)
+        ax.set_ylabel('L2 Distance from Original', fontsize=11)
+        ax.set_title('Embedding Distance over Optimization', fontsize=12, fontweight='bold')
+        ax.grid(alpha=0.3)
+
+        # === 3. Task별 변경량 ===
+        ax = axes[1, 0]
+        tasks = list(cf_result['task_changes'].keys())
+        relative_changes = [cf_result['task_changes'][task]['relative_change'] for task in tasks]
+        colors = [self.task_colors[task] for task in tasks]
+
+        bars = ax.bar(tasks, relative_changes, color=colors, alpha=0.7, edgecolor='black')
+        ax.set_ylabel('Relative Change (%)', fontsize=11)
+        ax.set_title('Task Embedding Changes', fontsize=12, fontweight='bold')
+        ax.grid(axis='y', alpha=0.3)
+
+        for bar in bars:
+            height = bar.get_height()
+            ax.text(bar.get_x() + bar.get_width()/2., height,
+                   f'{height:.3f}',
+                   ha='center', va='bottom', fontsize=9)
+
+        # === 4. 확률 분포 비교 ===
+        ax = axes[1, 1]
+        x = np.arange(3)
+        width = 0.35
+
+        original_probs = cf_result['original_probs']
+        final_probs = cf_result['final_probs']
+
+        bars1 = ax.bar(x - width/2, original_probs, width, label='Original',
+                      color='#FF6B6B', alpha=0.7, edgecolor='black')
+        bars2 = ax.bar(x + width/2, final_probs, width, label='Counterfactual',
+                      color='#4ECDC4', alpha=0.7, edgecolor='black')
+
+        ax.set_ylabel('Probability', fontsize=11)
+        ax.set_title('Prediction Probability Comparison', fontsize=12, fontweight='bold')
+        ax.set_xticks(x)
+        ax.set_xticklabels(severity_names, rotation=30, ha='right')
+        ax.legend()
+        ax.grid(axis='y', alpha=0.3)
+
+        # 값 표시
+        for bars in [bars1, bars2]:
+            for bar in bars:
+                height = bar.get_height()
+                ax.text(bar.get_x() + bar.get_width()/2., height,
+                       f'{height:.2f}',
+                       ha='center', va='bottom', fontsize=8)
+
+        # 전체 제목
+        orig_class = severity_names[cf_result['original_prediction']]
+        target_class = severity_names[cf_result['target_class']]
+        final_class = severity_names[cf_result['final_prediction']]
+
+        plt.suptitle(
+            f'Counterfactual Path: {orig_class} → {target_class} (Result: {final_class})',
+            fontsize=14, fontweight='bold'
+        )
+
+        plt.tight_layout()
+        save_path = os.path.join(self.output_dir, save_name)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+
+        print(f"✅ Counterfactual 경로 시각화 저장: {save_path}")
+
+    def plot_class_discrimination_heatmap(
+        self,
+        discrimination_result: Dict,
+        save_name: str = 'class_discrimination_heatmap.png'
+    ):
+        """
+        클래스 간 차별화 요인 히트맵
+
+        Args:
+            discrimination_result: ContrastiveXAI.analyze_class_discrimination()의 결과
+            save_name: 저장 파일명
+        """
+        discrimination_analysis = discrimination_result['discrimination_analysis']
+
+        # 클래스 쌍
+        pairs = list(discrimination_analysis.keys())
+        tasks = ['paragraph', 'word', 'ddk', 'mpt']
+
+        # 데이터 행렬 구성
+        data = []
+        for pair in pairs:
+            scores = [discrimination_analysis[pair]['task_scores'][task] for task in tasks]
+            data.append(scores)
+
+        data = np.array(data)
+
+        # 시각화
+        fig, ax = plt.subplots(figsize=(10, 6))
+
+        sns.heatmap(
+            data,
+            annot=True,
+            fmt='.3f',
+            cmap='YlOrRd',
+            cbar_kws={'label': 'Discrimination Score'},
+            xticklabels=tasks,
+            yticklabels=pairs,
+            ax=ax,
+            linewidths=0.5,
+            linecolor='gray'
+        )
+
+        ax.set_title('Class Discrimination: Task Importance by Class Pair',
+                    fontsize=14, fontweight='bold')
+        ax.set_xlabel('Task', fontsize=12)
+        ax.set_ylabel('Class Pair', fontsize=12)
+
+        plt.tight_layout()
+        save_path = os.path.join(self.output_dir, save_name)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+
+        print(f"✅ 클래스 차별화 히트맵 저장: {save_path}")
+
+    def plot_misclassification_analysis(
+        self,
+        misclass_result: Dict,
+        save_name: str = 'misclassification_analysis.png'
+    ):
+        """
+        오분류 패턴 분석 시각화
+
+        Args:
+            misclass_result: ContrastiveXAI.analyze_misclassification_patterns()의 결과
+            save_name: 저장 파일명
+        """
+        confusion_matrix = np.array(misclass_result['confusion_matrix'])
+        misclass_patterns = misclass_result['misclassification_patterns']
+
+        severity_names = ['NORMAL', 'MILD', 'SEVERE']
+
+        fig = plt.figure(figsize=(16, 10))
+        gs = fig.add_gridspec(2, 2, hspace=0.3, wspace=0.3)
+
+        # === 1. Confusion Matrix ===
+        ax1 = fig.add_subplot(gs[0, 0])
+        sns.heatmap(
+            confusion_matrix,
+            annot=True,
+            fmt='d',
+            cmap='Blues',
+            xticklabels=severity_names,
+            yticklabels=severity_names,
+            ax=ax1,
+            cbar_kws={'label': 'Count'}
+        )
+        ax1.set_title('Confusion Matrix', fontsize=14, fontweight='bold')
+        ax1.set_xlabel('Predicted', fontsize=12)
+        ax1.set_ylabel('True', fontsize=12)
+
+        # === 2. 오분류 타입별 샘플 수 ===
+        ax2 = fig.add_subplot(gs[0, 1])
+        pattern_names = list(misclass_patterns.keys())
+        pattern_counts = [misclass_patterns[p]['num_samples'] for p in pattern_names]
+
+        bars = ax2.barh(pattern_names, pattern_counts, color='#FF6B6B', alpha=0.7, edgecolor='black')
+        ax2.set_xlabel('Number of Samples', fontsize=11)
+        ax2.set_title('Misclassification Types', fontsize=12, fontweight='bold')
+        ax2.grid(axis='x', alpha=0.3)
+
+        for bar in bars:
+            width = bar.get_width()
+            ax2.text(width, bar.get_y() + bar.get_height()/2.,
+                    f'{int(width)}',
+                    ha='left', va='center', fontsize=9)
+
+        # === 3. 오분류 타입별 평균 Attention (상위 3개) ===
+        if len(pattern_names) > 0:
+            ax3 = fig.add_subplot(gs[1, :])
+
+            # 샘플이 많은 상위 3개 패턴
+            top_patterns = sorted(
+                misclass_patterns.items(),
+                key=lambda x: x[1]['num_samples'],
+                reverse=True
+            )[:3]
+
+            tasks = ['paragraph', 'word', 'ddk', 'mpt']
+            x = np.arange(len(tasks))
+            width = 0.25
+
+            colors_pattern = ['#FF6B6B', '#4ECDC4', '#45B7D1']
+
+            for i, (pattern_name, pattern_data) in enumerate(top_patterns):
+                avg_attn = [pattern_data['avg_task_attention'][task] for task in tasks]
+                offset = width * (i - 1)
+
+                bars = ax3.bar(x + offset, avg_attn, width,
+                             label=pattern_name,
+                             color=colors_pattern[i], alpha=0.7, edgecolor='black')
+
+            ax3.set_ylabel('Average Attention Weight', fontsize=11)
+            ax3.set_title('Task Attention Patterns in Top Misclassification Types',
+                         fontsize=12, fontweight='bold')
+            ax3.set_xticks(x)
+            ax3.set_xticklabels(tasks)
+            ax3.legend(fontsize=10)
+            ax3.grid(axis='y', alpha=0.3)
+
+        plt.suptitle('Misclassification Pattern Analysis', fontsize=16, fontweight='bold')
+
+        plt.tight_layout()
+        save_path = os.path.join(self.output_dir, save_name)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+
+        print(f"✅ 오분류 분석 시각화 저장: {save_path}")
+
+    def plot_decision_boundary_sensitivity(
+        self,
+        boundary_result: Dict,
+        save_name: str = 'decision_boundary_sensitivity.png'
+    ):
+        """
+        결정 경계 민감도 시각화
+
+        Args:
+            boundary_result: ContrastiveXAI.analyze_decision_boundary()의 결과
+            save_name: 저장 파일명
+        """
+        task_sensitivity = boundary_result['task_sensitivity']
+        tasks = list(task_sensitivity.keys())
+        severity_names = ['NORMAL', 'MILD', 'SEVERE']
+
+        fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+
+        # === 1. Radar Chart: Sensitivity Scores ===
+        ax = axes[0, 0]
+        ax = plt.subplot(2, 2, 1, projection='polar')
+
+        angles = np.linspace(0, 2 * np.pi, len(tasks), endpoint=False).tolist()
+        angles += angles[:1]  # Close the plot
+
+        sensitivity_scores = [task_sensitivity[task]['sensitivity_score'] for task in tasks]
+        sensitivity_scores += sensitivity_scores[:1]
+
+        ax.plot(angles, sensitivity_scores, 'o-', linewidth=2, color='#FF6B6B')
+        ax.fill(angles, sensitivity_scores, alpha=0.25, color='#FF6B6B')
+        ax.set_xticks(angles[:-1])
+        ax.set_xticklabels(tasks)
+        ax.set_title('Task Sensitivity Radar', fontsize=12, fontweight='bold', pad=20)
+        ax.grid(True)
+
+        # === 2. 태스크별 Decision Change 횟수 ===
+        ax = axes[0, 1]
+        num_changes = [task_sensitivity[task]['num_decision_changes'] for task in tasks]
+        colors = [self.task_colors[task] for task in tasks]
+
+        bars = ax.bar(tasks, num_changes, color=colors, alpha=0.7, edgecolor='black')
+        ax.set_ylabel('Number of Decision Changes', fontsize=11)
+        ax.set_title('Decision Boundary Crossings', fontsize=12, fontweight='bold')
+        ax.grid(axis='y', alpha=0.3)
+
+        for bar in bars:
+            height = bar.get_height()
+            ax.text(bar.get_x() + bar.get_width()/2., height,
+                   f'{int(height)}',
+                   ha='center', va='bottom', fontsize=9)
+
+        # === 3. 확률 변화 곡선 (가장 민감한 태스크) ===
+        most_sensitive_task = max(
+            task_sensitivity.items(),
+            key=lambda x: x[1]['sensitivity_score']
+        )[0]
+
+        ax = axes[1, 0]
+        scales = task_sensitivity[most_sensitive_task]['scales']
+        probs_history = task_sensitivity[most_sensitive_task]['probs_history']
+
+        for class_idx in range(3):
+            probs_class = [p[class_idx] for p in probs_history]
+            ax.plot(scales, probs_class, linewidth=2, marker='o',
+                   label=severity_names[class_idx], markersize=3)
+
+        ax.set_xlabel('Embedding Scale Factor', fontsize=11)
+        ax.set_ylabel('Class Probability', fontsize=11)
+        ax.set_title(f'Probability Curves: {most_sensitive_task} (Most Sensitive)',
+                    fontsize=12, fontweight='bold')
+        ax.legend()
+        ax.grid(alpha=0.3)
+        ax.axvline(x=1.0, color='red', linestyle='--', alpha=0.5, label='Original')
+
+        # === 4. 예측 변화 (가장 민감한 태스크) ===
+        ax = axes[1, 1]
+        predictions = task_sensitivity[most_sensitive_task]['predictions_history']
+
+        # 예측을 색상으로 표현
+        colors_pred = ['#90EE90', '#FFD700', '#FF6347']  # NORMAL, MILD, SEVERE
+        prediction_colors = [colors_pred[p] for p in predictions]
+
+        ax.scatter(scales, predictions, c=prediction_colors, s=50, alpha=0.7, edgecolors='black')
+        ax.set_xlabel('Embedding Scale Factor', fontsize=11)
+        ax.set_ylabel('Predicted Class', fontsize=11)
+        ax.set_yticks([0, 1, 2])
+        ax.set_yticklabels(severity_names)
+        ax.set_title(f'Prediction Changes: {most_sensitive_task}', fontsize=12, fontweight='bold')
+        ax.grid(alpha=0.3)
+        ax.axvline(x=1.0, color='red', linestyle='--', alpha=0.5, label='Original')
+
+        plt.suptitle('Decision Boundary Sensitivity Analysis', fontsize=16, fontweight='bold')
+
+        plt.tight_layout()
+        save_path = os.path.join(self.output_dir, save_name)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+
+        print(f"✅ 결정 경계 민감도 시각화 저장: {save_path}")
+
+    def plot_prototype_comparison(
+        self,
+        prototype_result: Dict,
+        save_name: str = 'prototype_comparison.png'
+    ):
+        """
+        프로토타입 비교 시각화
+
+        Args:
+            prototype_result: ContrastiveXAI.compare_to_prototypes()의 결과
+            save_name: 저장 파일명
+        """
+        class_distances = prototype_result['class_distances']
+        severity_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+
+        fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+
+        # === 1. 클래스별 Centroid 거리 ===
+        ax = axes[0]
+        classes = severity_names
+        distances = [class_distances.get(c, 0) for c in classes]
+        colors = ['#90EE90', '#FFD700', '#FF6347']
+
+        bars = ax.bar(classes, distances, color=colors, alpha=0.7, edgecolor='black')
+        ax.set_ylabel('Distance to Class Centroid', fontsize=11)
+        ax.set_title('Distance to Each Class Prototype', fontsize=12, fontweight='bold')
+        ax.grid(axis='y', alpha=0.3)
+
+        # 가장 가까운 클래스 하이라이트
+        nearest_class = prototype_result['nearest_class']
+        for i, (bar, c) in enumerate(zip(bars, classes)):
+            height = bar.get_height()
+            ax.text(bar.get_x() + bar.get_width()/2., height,
+                   f'{height:.2f}',
+                   ha='center', va='bottom', fontsize=9)
+
+            if c == nearest_class:
+                bar.set_edgecolor('red')
+                bar.set_linewidth(3)
+
+        # === 2. 각 클래스의 가장 가까운 샘플들 ===
+        ax = axes[1]
+        ax.axis('off')
+
+        info_text = "Nearest Samples per Class:\n\n"
+        for class_name in severity_names:
+            key = f"{class_name}_nearest_samples"
+            if key in class_distances:
+                nearest_samples = class_distances[key]
+                info_text += f"{class_name}:\n"
+                for i, sample in enumerate(nearest_samples[:3], 1):
+                    info_text += f"  {i}. {sample['speaker_id']} (dist: {sample['distance']:.3f})\n"
+                info_text += "\n"
+
+        ax.text(0.1, 0.9, info_text, ha='left', va='top',
+               fontsize=10, family='monospace',
+               bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5),
+               transform=ax.transAxes)
+
+        plt.suptitle(
+            f'Prototype Comparison (Nearest: {nearest_class})',
+            fontsize=14, fontweight='bold'
+        )
+
+        plt.tight_layout()
+        save_path = os.path.join(self.output_dir, save_name)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+
+        print(f"✅ 프로토타입 비교 시각화 저장: {save_path}")

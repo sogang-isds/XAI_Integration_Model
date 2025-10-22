@@ -17,4 +17,5 @@ dependencies = [
     "torchcodec>=0.7.0",
     "torchvision>=0.23.0",
     "transformers>=4.56.2",
+    "umap-learn>=0.5.9.post2",
 ]

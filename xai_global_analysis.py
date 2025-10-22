@@ -18,7 +18,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 from training.multi_task_fusion.whisper_multitask_shared_encoder import MultiTaskAllTasksSpeakerFusionModel
-from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, XAIVisualizer
+from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI, XAIVisualizer
 
 
 def main():
@@ -45,10 +45,14 @@ def main():
                        help='Integrated Gradients 분석 실행')
     parser.add_argument('--run_attention', action='store_true',
                        help='Attention 분석 실행')
+    parser.add_argument('--run_contrastive', action='store_true',
+                       help='Contrastive 분석 실행 (클래스 차별화 및 오분류 패턴)')
     parser.add_argument('--max_samples_gradient', type=int, default=100,
                        help='Gradient 분석 최대 샘플 수')
     parser.add_argument('--max_samples_attention', type=int, default=200,
                        help='Attention 분석 최대 샘플 수')
+    parser.add_argument('--max_samples_per_class', type=int, default=50,
+                       help='Contrastive 분석: 클래스당 최대 샘플 수')
 
     # 출력 설정
     parser.add_argument('--output_dir', type=str, default='xai_results',
@@ -195,7 +199,61 @@ def main():
             json.dump(global_stats, f, indent=2, ensure_ascii=False)
         print(f"✅ Attention 결과 저장: {attention_json_path}\n")
 
-    # ===== 4. 종합 비교 =====
+    # ===== 4. Contrastive 분석 =====
+    if args.run_contrastive:
+        print("\n" + "="*60)
+        print("🔍 Contrastive 분석 시작")
+        print("="*60 + "\n")
+
+        contrastive_xai = ContrastiveXAI(model)
+
+        # 클래스 차별화 분석
+        print("📊 클래스 차별화 분석 중...")
+        discrimination_result = contrastive_xai.analyze_class_discrimination(
+            test_dataloader,
+            device=args.device,
+            max_samples_per_class=args.max_samples_per_class
+        )
+
+        # 오분류 패턴 분석
+        print("\n📊 오분류 패턴 분석 중...")
+        misclass_result = contrastive_xai.analyze_misclassification_patterns(
+            test_dataloader,
+            device=args.device
+        )
+
+        # 결과 저장
+        all_results['contrastive'] = {
+            'discrimination': discrimination_result,
+            'misclassification': misclass_result
+        }
+
+        # 시각화
+        visualizer.plot_class_discrimination_heatmap(
+            discrimination_result,
+            save_name='class_discrimination_heatmap.png'
+        )
+
+        visualizer.plot_misclassification_analysis(
+            misclass_result,
+            save_name='misclassification_patterns.png'
+        )
+
+        # JSON 저장
+        contrastive_json_path = os.path.join(output_dir, 'contrastive_results.json')
+        with open(contrastive_json_path, 'w', encoding='utf-8') as f:
+            # Confusion matrix 직렬화
+            contrastive_serializable = {
+                'discrimination': discrimination_result,
+                'misclassification': {
+                    **misclass_result,
+                    'confusion_matrix': [[int(x) for x in row] for row in misclass_result['confusion_matrix']]
+                }
+            }
+            json.dump(contrastive_serializable, f, indent=2, ensure_ascii=False)
+        print(f"✅ Contrastive 결과 저장: {contrastive_json_path}\n")
+
+    # ===== 5. 종합 비교 =====
     if args.run_loto and args.run_gradient:
         print("\n" + "="*60)
         print("📊 XAI 기법 비교 시각화")
@@ -252,6 +310,22 @@ def main():
             sorted_tasks = sorted(means.items(), key=lambda x: x[1], reverse=True)
             for task, mean_attn in sorted_tasks:
                 print(f"     - {task}: {mean_attn:.4f}")
+        print()
+
+    if args.run_contrastive:
+        print("📌 Contrastive 분석 결과:")
+        discrimination_result = all_results['contrastive']['discrimination']
+        misclass_result = all_results['contrastive']['misclassification']
+
+        print("\n   클래스 차별화 태스크:")
+        for pair_name, pair_data in discrimination_result['discrimination_analysis'].items():
+            print(f"   [{pair_name}]")
+            for task, score in pair_data['ranking'][:2]:
+                print(f"     - {task}: {score:.4f}")
+
+        print(f"\n   오분류 통계:")
+        print(f"     총 오분류: {misclass_result['total_misclassified']}개")
+        print(f"     정확도: {misclass_result['total_correctly_classified'] / (misclass_result['total_misclassified'] + misclass_result['total_correctly_classified']):.4f}")
         print()
 
 
