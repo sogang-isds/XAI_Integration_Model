@@ -19,9 +19,25 @@ Multi-task 음성 분석 모델에서 각 태스크(Paragraph, Word, DDK, MPT)�
 - 클래스별 태스크 기여도 패턴 분석
 - 정량적 중요도 측정
 
-### 4. **시각화**
-- 태스크 중요도 비교 차트
+### 4. **SHAP (SHapley Additive exPlanations)** ✨ **NEW**
+- 게임 이론 기반의 공정한 feature attribution
+- Shapley values를 통한 태스크별 기여도 측정
+- 이론적으로 가장 견고한 XAI 기법
+- 의료 분야에서 널리 인정받는 설명 방법
+- Local & Global 설명 모두 지원
+
+### 5. **Contrastive Analysis**
+- Counterfactual Explanations (반사실적 설명)
+- Class Discrimination Analysis (클래스 차별화 분석)
+- Misclassification Pattern Analysis (오분류 패턴 분석)
+- Decision Boundary Analysis (결정 경계 분석)
+
+### 6. **시각화**
+- 태스크 중요도 비교 차트 (LOTO vs Gradients vs SHAP)
 - Attention weights 히트맵
+- SHAP importance 바 차트
+- SHAP beeswarm 플롯
+- SHAP waterfall 차트 (개별 예측 설명)
 - 클래스별 태스크 기여도 시각화
 - 개별 환자 XAI 리포트 생성
 
@@ -35,6 +51,7 @@ Multi-task 음성 분석 모델에서 각 태스크(Paragraph, Word, DDK, MPT)�
 - matplotlib
 - seaborn
 - numpy
+- shap (게임 이론 기반 XAI)
 
 ---
 
@@ -59,14 +76,25 @@ source .venv/bin/activate && python xai_global_analysis.py \
   --max_samples_gradient 100 \
   --output_dir xai_results
 
-# 모든 XAI 기법 실행
+# 모든 XAI 기법 실행 (SHAP 포함)
 source .venv/bin/activate && python xai_global_analysis.py \
   --checkpoint_path checkpoints/your_model.ckpt \
   --run_loto \
   --run_gradient \
   --run_attention \
+  --run_shap \
   --max_samples_gradient 100 \
   --max_samples_attention 200 \
+  --max_samples_shap 100 \
+  --n_background_shap 50 \
+  --output_dir xai_results
+
+# SHAP만 실행 (빠른 분석)
+source .venv/bin/activate && python xai_global_analysis.py \
+  --checkpoint_path checkpoints/your_model.ckpt \
+  --run_shap \
+  --max_samples_shap 50 \
+  --n_background_shap 30 \
   --output_dir xai_results
 ```
 
@@ -75,8 +103,12 @@ source .venv/bin/activate && python xai_global_analysis.py \
 - `--run_loto`: LOTO 분석 실행
 - `--run_gradient`: Integrated Gradients 분석 실행
 - `--run_attention`: Attention 분석 실행
+- `--run_shap`: SHAP 분석 실행 ✨ **NEW**
+- `--run_contrastive`: Contrastive 분석 실행
 - `--max_samples_gradient`: Gradient 분석 최대 샘플 수 (기본값: 100)
 - `--max_samples_attention`: Attention 분석 최대 샘플 수 (기본값: 200)
+- `--max_samples_shap`: SHAP 분석 최대 샘플 수 (기본값: 100) ✨ **NEW**
+- `--n_background_shap`: SHAP 배경 데이터 샘플 수 (기본값: 50) ✨ **NEW**
 - `--output_dir`: 결과 저장 디렉토리 (기본값: xai_results)
 - `--device`: 디바이스 (기본값: cuda)
 
@@ -89,7 +121,14 @@ xai_results/global_analysis_YYYYMMDD_HHMMSS/
 ├── gradient_results.json               # Gradient 분석 결과
 ├── attention_heatmap.png               # Attention 히트맵
 ├── attention_results.json              # Attention 분석 결과
-├── task_importance_comparison.png      # XAI 기법 비교
+├── shap_importance.png                 # SHAP 중요도 바 차트 ✨
+├── shap_histogram.png                  # SHAP 히스토그램 (4개 서브플롯) ✨
+├── shap_violin.png                     # SHAP Violin Plot (분포 형태) ✨
+├── shap_boxplot.png                    # SHAP Box Plot (사분위수 + 이상치) ✨
+├── shap_beeswarm.png                   # SHAP Beeswarm (전통적 방식) ✨
+├── shap_summary_combined.png           # SHAP 종합 요약 (3-in-1) ✨
+├── shap_results.json                   # SHAP 상세 결과 ✨
+├── task_importance_comparison.png      # XAI 기법 비교 (LOTO vs Gradients vs SHAP)
 └── xai_summary.json                    # 전체 요약
 ```
 
@@ -268,6 +307,95 @@ source .venv/bin/activate && python xai_instance_analysis.py \
 
 ---
 
+## 📊 SHAP 시각화 가이드
+
+### 🎨 6가지 SHAP 시각화
+
+#### 1. **SHAP Importance** (`shap_importance.png`)
+- **목적**: 태스크별 평균 중요도 비교
+- **구성**:
+  - 좌측: 전체 평균 중요도 (수평 바 차트)
+  - 우측: 클래스별 중요도 (그룹 바 차트)
+- **해석**: 어떤 태스크가 전반적으로 중요한지 한눈에 파악
+
+#### 2. **SHAP Histogram** (`shap_histogram.png`)
+- **목적**: 태스크별 SHAP value 분포 상세 분석
+- **구성**: 4개 서브플롯 (Paragraph, Word, DDK, MPT)
+- **해석**:
+  - Mean (빨간선): 평균 영향력
+  - Median (파란선): 중앙값
+  - 분포 폭: 샘플 간 변동성
+
+#### 3. **SHAP Violin Plot** (`shap_violin.png`) ✨ 추천
+- **목적**: 분포의 **형태**를 시각화
+- **구성**: Violin 모양으로 분포 밀도 + Box plot 오버레이
+- **해석**:
+  - Violin 폭: 해당 값을 가진 샘플이 많음
+  - 대칭성: 양/음 영향이 균형적인지 확인
+  - **이봉 분포(bimodal)**: 샘플 그룹이 2개로 나뉨 → 클래스별 분석 필요
+
+#### 4. **SHAP Box Plot** (`shap_boxplot.png`)
+- **목적**: 사분위수 및 **이상치** 탐지
+- **구성**:
+  - 상자: Q1 ~ Q3 (중앙 50%)
+  - 선: Median (Q2)
+  - Whisker: 1.5 × IQR
+  - 빨간 점: **이상치** (특이 샘플)
+- **해석**:
+  - Notch (홈): 중앙값 신뢰구간
+  - 이상치: 특정 환자가 비정상적 패턴 → 개별 분석 필요
+
+#### 5. **SHAP Beeswarm** (`shap_beeswarm.png`) ✨ 추천
+- **목적**: **모든 태스크를 한 눈에 비교** (전통적 SHAP 방식)
+- **구성**:
+  - Y축: 태스크 (위에서 아래로)
+  - X축: SHAP value
+  - 점: 각 샘플
+  - 색상: SHAP value (빨강=양수, 파랑=음수)
+  - 검은 선: 평균
+- **해석**:
+  - 점의 위치: 개별 샘플의 영향력
+  - 점의 밀집도: 많은 샘플이 유사한 영향
+  - 좌우 분산: 영향력의 변동성
+
+#### 6. **SHAP Summary Combined** (`shap_summary_combined.png`) ✨ 최고 추천
+- **목적**: Violin + Box + Beeswarm을 **한 이미지에**
+- **구성**: 1×3 서브플롯
+  - 좌: Violin Plot (분포 형태)
+  - 중: Box Plot (사분위수)
+  - 우: Beeswarm (개별 샘플)
+- **해석**: 3가지 관점으로 종합 분석
+- **활용**: 논문, 발표, 리포트에 최적
+
+---
+
+### 📖 시각화 읽는 법 (예시)
+
+#### **시나리오 1: Paragraph 태스크 지배적**
+```
+Violin Plot:   Paragraph가 다른 태스크보다 훨씬 넓고 큼
+Box Plot:      Paragraph 중앙값 = 0.08, Word = 0.01
+Beeswarm:      Paragraph 점들이 우측(양수)에 집중
+```
+**결론**: 모델이 주로 문단 읽기로 심각도 판단 → 문단 태스크가 핵심
+
+#### **시나리오 2: 균형잡힌 Multi-task**
+```
+Violin Plot:   4개 태스크가 유사한 크기와 형태
+Box Plot:      평균값이 비슷 (0.02~0.04)
+Beeswarm:      모든 태스크가 우측에 점이 고르게 분포
+```
+**결론**: Multi-task fusion이 효과적 → 모든 태스크가 기여
+
+#### **시나리오 3: 이상치 발견**
+```
+Box Plot:      DDK에 빨간 점 3개 (SHAP = -0.15)
+Beeswarm:      DDK의 일부 샘플이 강한 음수
+```
+**결론**: 일부 환자에서 DDK가 역효과 → 개별 분석 필요
+
+---
+
 ## 📈 임상적 활용
 
 ### 1. 진단 근거 제공
@@ -315,7 +443,23 @@ python xai_global_analysis.py \
   --max_samples_gradient 50
 ```
 
-### 문제 3: 시각화 한글 깨짐
+### 문제 3: SHAP 분석이 너무 느림
+**해결책:**
+```bash
+# 배경 데이터 샘플 수 및 분석 샘플 수 줄이기
+python xai_global_analysis.py \
+  --checkpoint_path checkpoints/model.ckpt \
+  --run_shap \
+  --max_samples_shap 30 \
+  --n_background_shap 20
+```
+
+**참고:** SHAP는 KernelSHAP를 사용하므로 계산 비용이 높습니다.
+- 배경 데이터는 20-50개면 충분합니다
+- 전체 분석은 50-100개 샘플 권장
+- 개별 샘플 분석은 배경 데이터 10-20개로도 충분
+
+### 문제 4: 시각화 한글 깨짐
 **해결책:**
 시각화 코드는 DejaVu Sans 폰트를 사용하도록 설정되어 있어 한글이 깨질 수 있습니다.
 필요 시 `xai/visualization.py`의 폰트 설정을 수정하세요.
@@ -324,9 +468,31 @@ python xai_global_analysis.py \
 
 ## 📚 참고 자료
 
+- **SHAP**: Lundberg & Lee (2017) "A Unified Approach to Interpreting Model Predictions" ✨ **NEW**
 - **Integrated Gradients**: Sundararajan et al. (2017) "Axiomatic Attribution for Deep Networks"
 - **Attention Mechanisms**: Vaswani et al. (2017) "Attention Is All You Need"
 - **Perturbation-based XAI**: Zeiler & Fergus (2014) "Visualizing and Understanding Convolutional Networks"
+- **Contrastive Explanations**: Dhurandhar et al. (2018) "Explanations based on the Missing: Towards Contrastive Explanations"
+
+---
+
+## 🆚 XAI 기법 비교
+
+| 기법 | 강점 | 약점 | 계산 비용 | 사용 시기 |
+|------|------|------|-----------|----------|
+| **Attention** | 빠르고 직관적 | 제한적 해석 | ⚡ 낮음 | 실시간 분석 |
+| **Integrated Gradients** | 정량적, 이론적 기반 | 계산 비용 높음 | 🔥 중간 | 클래스별 패턴 분석 |
+| **LOTO** | 실제 영향 측정, 직관적 | 계산량 많음 | 🔥🔥 높음 | 모델 검증, 중요도 랭킹 |
+| **SHAP** ✨ | 공정성, 이론적 견고성 | 계산 비용 매우 높음 | 🔥🔥🔥 매우 높음 | 의료/법적 설명, 논문 |
+| **Contrastive** | 깊은 이해, 다양한 관점 | 복잡함 | 🔥 중간 | 오분류 분석, 진단 근거 |
+
+### 추천 사용 시나리오:
+
+1. **빠른 탐색적 분석**: Attention
+2. **모델 검증 및 디버깅**: LOTO + Integrated Gradients
+3. **논문 작성 및 연구**: SHAP + Integrated Gradients + LOTO (3개 비교)
+4. **의료 진단 근거 제공**: SHAP + Contrastive
+5. **실시간 설명 시스템**: Attention + 사전 계산된 SHAP
 
 ---
 

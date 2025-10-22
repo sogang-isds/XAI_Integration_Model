@@ -18,7 +18,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 from training.multi_task_fusion.whisper_multitask_shared_encoder import MultiTaskAllTasksSpeakerFusionModel
-from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI, XAIVisualizer
+from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI, SHAPBasedXAI, XAIVisualizer
 
 
 def main():
@@ -47,12 +47,18 @@ def main():
                        help='Attention 분석 실행')
     parser.add_argument('--run_contrastive', action='store_true',
                        help='Contrastive 분석 실행 (클래스 차별화 및 오분류 패턴)')
+    parser.add_argument('--run_shap', action='store_true',
+                       help='SHAP 분석 실행')
     parser.add_argument('--max_samples_gradient', type=int, default=100,
                        help='Gradient 분석 최대 샘플 수')
     parser.add_argument('--max_samples_attention', type=int, default=200,
                        help='Attention 분석 최대 샘플 수')
     parser.add_argument('--max_samples_per_class', type=int, default=50,
                        help='Contrastive 분석: 클래스당 최대 샘플 수')
+    parser.add_argument('--max_samples_shap', type=int, default=100,
+                       help='SHAP 분석 최대 샘플 수')
+    parser.add_argument('--n_background_shap', type=int, default=50,
+                       help='SHAP 배경 데이터 샘플 수')
 
     # 출력 설정
     parser.add_argument('--output_dir', type=str, default='xai_results',
@@ -253,7 +259,90 @@ def main():
             json.dump(contrastive_serializable, f, indent=2, ensure_ascii=False)
         print(f"✅ Contrastive 결과 저장: {contrastive_json_path}\n")
 
-    # ===== 5. 종합 비교 =====
+    # ===== 5. SHAP 분석 =====
+    shap_global_importance = None
+    if args.run_shap:
+        print("\n" + "="*60)
+        print("🎯 SHAP 분석 시작")
+        print("="*60 + "\n")
+
+        shap_xai = SHAPBasedXAI(model)
+
+        # 배경 데이터 준비
+        print("📦 SHAP 배경 데이터 준비 중...")
+        shap_xai._prepare_background_data(
+            test_dataloader,
+            n_background=args.n_background_shap,
+            device=args.device
+        )
+
+        # 배치 분석
+        print(f"\n📊 SHAP 분석 중 (최대 {args.max_samples_shap}개 샘플)...")
+        shap_batch_results = shap_xai.analyze_batch(
+            test_dataloader,
+            max_samples=args.max_samples_shap,
+            device=args.device
+        )
+
+        # 글로벌 중요도 계산
+        class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+        shap_global_importance = shap_xai.compute_global_importance(
+            shap_batch_results,
+            class_names=class_names
+        )
+
+        # 결과 저장
+        all_results['shap'] = {
+            'global_importance': shap_global_importance,
+            'num_analyzed_samples': shap_batch_results['n_samples']
+        }
+
+        # 시각화
+        print("\n📊 SHAP 시각화 생성 중...")
+
+        # 1. 중요도 바 차트
+        visualizer.plot_shap_importance(
+            shap_global_importance,
+            save_name='shap_importance.png'
+        )
+
+        # 2. 히스토그램 (기존 beeswarm)
+        visualizer.plot_shap_histogram(
+            shap_batch_results,
+            save_name='shap_histogram.png'
+        )
+
+        # 3. Violin Plot
+        visualizer.plot_shap_violin(
+            shap_batch_results,
+            save_name='shap_violin.png'
+        )
+
+        # 4. Box Plot
+        visualizer.plot_shap_boxplot(
+            shap_batch_results,
+            save_name='shap_boxplot.png'
+        )
+
+        # 5. Beeswarm Combined (전통적 방식)
+        visualizer.plot_shap_beeswarm_combined(
+            shap_batch_results,
+            save_name='shap_beeswarm.png'
+        )
+
+        # 6. 종합 요약 (3-in-1)
+        visualizer.plot_shap_summary_combined(
+            shap_batch_results,
+            save_name='shap_summary_combined.png'
+        )
+
+        # JSON 저장 (numpy 배열은 제외)
+        shap_json_path = os.path.join(output_dir, 'shap_results.json')
+        with open(shap_json_path, 'w', encoding='utf-8') as f:
+            json.dump(shap_global_importance, f, indent=2, ensure_ascii=False)
+        print(f"✅ SHAP 결과 저장: {shap_json_path}\n")
+
+    # ===== 6. 종합 비교 =====
     if args.run_loto and args.run_gradient:
         print("\n" + "="*60)
         print("📊 XAI 기법 비교 시각화")
@@ -262,6 +351,7 @@ def main():
         visualizer.plot_task_importance_comparison(
             global_importance,
             loto_results,
+            shap_results=shap_global_importance,
             save_name='task_importance_comparison.png'
         )
 

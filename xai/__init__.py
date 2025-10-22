@@ -8,6 +8,7 @@ from .attention_xai import AttentionBasedXAI
 from .perturbation_xai import PerturbationBasedXAI
 from .gradient_xai import GradientBasedXAI
 from .contrastive_xai import ContrastiveXAI
+from .shap_xai import SHAPBasedXAI
 from .visualization import XAIVisualizer
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     'PerturbationBasedXAI',
     'GradientBasedXAI',
     'ContrastiveXAI',
+    'SHAPBasedXAI',
     'XAIVisualizer'
 ]

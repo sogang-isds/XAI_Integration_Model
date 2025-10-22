@@ -16,7 +16,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 from training.multi_task_fusion.whisper_multitask_shared_encoder import MultiTaskAllTasksSpeakerFusionModel
-from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI, XAIVisualizer
+from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI, SHAPBasedXAI, XAIVisualizer
 
 
 def convert_to_serializable(obj):
@@ -172,7 +172,47 @@ def analyze_single_speaker(
     )
     print("✅ Perturbation 분석 완료\n")
 
-    # 4. Decision Boundary 분석 (대조 분석)
+    # 4. SHAP 분석 (추가)
+    shap_result = None
+    try:
+        print("🎯 SHAP 분석 중...")
+        shap_xai = SHAPBasedXAI(model)
+
+        # 배경 데이터가 필요하므로 임시로 전체 데이터셋의 일부를 사용
+        # 실제 사용 시에는 미리 준비된 배경 데이터를 사용하는 것이 좋음
+        from torch.utils.data import DataLoader
+        temp_dataloader = DataLoader(test_dataset, batch_size=4, shuffle=False)
+
+        print("  📦 SHAP 배경 데이터 준비 중...")
+        shap_xai._prepare_background_data(
+            temp_dataloader,
+            n_background=20,  # 개별 분석은 적은 배경 데이터로 충분
+            device=device
+        )
+
+        shap_result = shap_xai.explain_single_sample(
+            paragraph_audios,
+            paragraph_length,
+            word_audios,
+            word_length,
+            ddk_audios,
+            mpt_audios,
+            device=device
+        )
+        print("✅ SHAP 분석 완료\n")
+
+        # SHAP waterfall 차트 생성
+        visualizer.plot_shap_waterfall(
+            shap_result,
+            class_names=['NORMAL', 'MILD-MODERATE', 'SEVERE'],
+            save_name=f'shap_waterfall_{speaker_id}.png'
+        )
+
+    except Exception as e:
+        print(f"⚠️  SHAP 분석 실패: {str(e)}\n")
+        shap_result = None
+
+    # 5. Decision Boundary 분석 (대조 분석)
     print("🔍 Decision Boundary 분석 중...")
     boundary_result = contrastive_xai.analyze_decision_boundary(
         paragraph_audios,
@@ -185,13 +225,13 @@ def analyze_single_speaker(
     )
     print("✅ Decision Boundary 분석 완료\n")
 
-    # 5. 결정 경계 시각화
+    # 6. 결정 경계 시각화
     visualizer.plot_decision_boundary_sensitivity(
         boundary_result,
         save_name=f'decision_boundary_{speaker_id}.png'
     )
 
-    # 4. 개별 리포트 생성
+    # 7. 개별 리포트 생성
     print("📊 개별 리포트 생성 중...")
     visualizer.create_individual_report(
         speaker_id,
@@ -201,7 +241,7 @@ def analyze_single_speaker(
     )
     print("✅ 개별 리포트 생성 완료\n")
 
-    # 6. 상세 결과 JSON 저장
+    # 8. 상세 결과 JSON 저장
     detailed_results = {
         'speaker_id': speaker_id,
         'true_label': int(severity),
@@ -223,6 +263,14 @@ def analyze_single_speaker(
             'sensitivity_ranking': boundary_result['sensitivity_ranking']
         }
     }
+
+    # SHAP 결과 추가 (있는 경우)
+    if shap_result is not None:
+        detailed_results['shap_analysis'] = {
+            'predicted_class': shap_result['predicted_class'],
+            'task_importance': shap_result['task_importance'],
+            'base_value': shap_result['base_value']
+        }
 
     # NumPy 배열 등을 JSON 직렬화 가능한 형태로 변환
     serializable_results = convert_to_serializable(detailed_results)
