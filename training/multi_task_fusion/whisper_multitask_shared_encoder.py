@@ -256,7 +256,7 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
 
     def forward(self, paragraph_audios_list, paragraph_lengths,
                 word_audios_list, word_lengths,
-                ddk_audios_batch, mpt_audios_batch):
+                ddk_audios_batch, mpt_audios_batch, return_explanations=False):
         """
         Args:
             paragraph_audios_list: 패딩된 Paragraph 세그먼트 리스트 (B, N_para, T)
@@ -265,8 +265,10 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
             word_lengths: 각 화자의 실제 Word Reading 윈도우 수 (B,)
             ddk_audios_batch: DDK 태스크 오디오 배치 (B, 4, T)
             mpt_audios_batch: MPT 태스크 오디오 배치 (B, 3, T)
+            return_explanations: XAI를 위한 중간 값들을 반환할지 여부 (기본값: False)
         Returns:
             logits: 분류 결과 (B, n_classes)
+            explanations (optional): XAI를 위한 중간 값들이 담긴 딕셔너리
         """
         batch_size = len(paragraph_lengths)
 
@@ -300,7 +302,7 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
         paragraph_embeddings = paragraph_embeddings.reshape(batch_size, max_paragraph_segments, -1)
 
         # Attention Pooling - Paragraph
-        paragraph_task_embedding, _ = self.paragraph_attention_pooling(paragraph_embeddings, paragraph_lengths)
+        paragraph_task_embedding, paragraph_attention_weights = self.paragraph_attention_pooling(paragraph_embeddings, paragraph_lengths)
 
         # === 2. Word Reading 처리 (공유 Encoder 사용) ===
         max_word_windows = word_audios_list.size(1)
@@ -332,7 +334,7 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
         word_embeddings = word_embeddings.reshape(batch_size, max_word_windows, -1)
 
         # Attention Pooling - Word
-        word_task_embedding, _ = self.word_attention_pooling(word_embeddings, word_lengths)
+        word_task_embedding, word_attention_weights = self.word_attention_pooling(word_embeddings, word_lengths)
 
         # === 3. DDK 처리 (공유 Encoder 사용) ===
         num_ddk_tasks = 4
@@ -363,7 +365,7 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
 
         # Attention Pooling - DDK
         ddk_lengths = torch.tensor([4] * batch_size, device=self.device)
-        ddk_task_embedding, _ = self.ddk_attention_pooling(ddk_embeddings, ddk_lengths)
+        ddk_task_embedding, ddk_attention_weights = self.ddk_attention_pooling(ddk_embeddings, ddk_lengths)
 
         # === 4. MPT 처리 (공유 Encoder 사용) ===
         num_mpt_tasks = 3
@@ -394,7 +396,7 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
 
         # Attention Pooling - MPT
         mpt_lengths = torch.tensor([3] * batch_size, device=self.device)
-        mpt_task_embedding, _ = self.mpt_attention_pooling(mpt_embeddings, mpt_lengths)
+        mpt_task_embedding, mpt_attention_weights = self.mpt_attention_pooling(mpt_embeddings, mpt_lengths)
 
         # === 5. Task Fusion ===
         # 4개 태스크 임베딩 결합: [B, 256] * 4 -> [B, 1024]
@@ -411,7 +413,71 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
         # Classification: [B, 256] -> [B, n_classes]
         logits = self.classifier(fused_features)
 
+        # XAI를 위한 추가 정보 반환
+        if return_explanations:
+            explanations = {
+                'task_embeddings': {
+                    'paragraph': paragraph_task_embedding,  # (B, 256)
+                    'word': word_task_embedding,            # (B, 256)
+                    'ddk': ddk_task_embedding,              # (B, 256)
+                    'mpt': mpt_task_embedding               # (B, 256)
+                },
+                'attention_weights': {
+                    'paragraph': paragraph_attention_weights,  # (B, N_para)
+                    'word': word_attention_weights,            # (B, N_word)
+                    'ddk': ddk_attention_weights,              # (B, 4)
+                    'mpt': mpt_attention_weights               # (B, 3)
+                },
+                'fused_embedding': fused_embedding,  # (B, 1024)
+                'fused_features': fused_features     # (B, 256)
+            }
+            return logits, explanations
+
         return logits
+
+    def forward_with_task_mask(self, paragraph_audios_list, paragraph_lengths,
+                                word_audios_list, word_lengths,
+                                ddk_audios_batch, mpt_audios_batch,
+                                mask_tasks=None):
+        """
+        특정 태스크를 마스킹(제거)하여 예측 수행 (Perturbation-based XAI용)
+
+        Args:
+            mask_tasks: 마스킹할 태스크 리스트 (예: ['paragraph', 'ddk'])
+                       None이면 모든 태스크 사용
+        Returns:
+            logits: 분류 결과 (B, n_classes)
+        """
+        # 먼저 전체 forward로 모든 태스크 임베딩 계산
+        logits, explanations = self.forward(
+            paragraph_audios_list, paragraph_lengths,
+            word_audios_list, word_lengths,
+            ddk_audios_batch, mpt_audios_batch,
+            return_explanations=True
+        )
+
+        # 마스킹이 없으면 그대로 반환
+        if mask_tasks is None or len(mask_tasks) == 0:
+            return logits
+
+        # 마스킹된 태스크 임베딩들
+        task_embeddings = explanations['task_embeddings']
+
+        # 마스킹: 해당 태스크의 임베딩을 0으로 설정
+        masked_embeddings = []
+        for task_name in ['paragraph', 'word', 'ddk', 'mpt']:
+            if task_name in mask_tasks:
+                # 해당 태스크를 0으로 마스킹
+                masked_embeddings.append(torch.zeros_like(task_embeddings[task_name]))
+            else:
+                masked_embeddings.append(task_embeddings[task_name])
+
+        # 마스킹된 임베딩으로 fusion
+        fused_embedding = torch.cat(masked_embeddings, dim=1)
+        fused_features = self.fusion_layer(fused_embedding)
+        logits_masked = self.classifier(fused_features)
+
+        return logits_masked
 
     def _shared_step(self, batch):
         paragraph_audios_list, word_audios_list, ddk_audios, mpt_audios, y, speaker_ids = batch
