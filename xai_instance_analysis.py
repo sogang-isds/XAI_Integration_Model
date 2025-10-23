@@ -16,7 +16,11 @@ from datetime import datetime
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 from training.multi_task_fusion.whisper_multitask_shared_encoder import MultiTaskAllTasksSpeakerFusionModel
-from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI, SHAPBasedXAI, XAIVisualizer
+from xai import (
+    AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI,
+    GradientTaskWeighting, TaskContributionAnalysis,
+    XAIVisualizer
+)
 
 
 def convert_to_serializable(obj):
@@ -172,47 +176,42 @@ def analyze_single_speaker(
     )
     print("✅ Perturbation 분석 완료\n")
 
-    # 4. SHAP 분석 (추가)
-    shap_result = None
-    try:
-        print("🎯 SHAP 분석 중...")
-        shap_xai = SHAPBasedXAI(model, method='kernel', random_seed=42)  # KernelSHAP 사용 (재현 가능)
+    # 4. Gradient Weighting 분석
+    print("⚡ Gradient Weighting 분석 중...")
+    gradient_weighting = GradientTaskWeighting(model)
+    grad_result = gradient_weighting.compute_task_gradient_importance(
+        paragraph_audios,
+        paragraph_length,
+        word_audios,
+        word_length,
+        ddk_audios,
+        mpt_audios,
+        device=device
+    )
+    print("✅ Gradient Weighting 분석 완료\n")
 
-        # 배경 데이터가 필요하므로 임시로 전체 데이터셋의 일부를 사용
-        # 실제 사용 시에는 미리 준비된 배경 데이터를 사용하는 것이 좋음
-        from torch.utils.data import DataLoader
-        temp_dataloader = DataLoader(test_dataset, batch_size=4, shuffle=False)
+    # 5. Task Contribution 분석
+    print("💡 Task Contribution 분석 중...")
+    task_contribution = TaskContributionAnalysis(model)
+    contribution_result = task_contribution.compute_task_contributions(
+        paragraph_audios,
+        paragraph_length,
+        word_audios,
+        word_length,
+        ddk_audios,
+        mpt_audios,
+        device=device
+    )
+    print("✅ Task Contribution 분석 완료\n")
 
-        print("  📦 SHAP 배경 데이터 준비 중...")
-        shap_xai._prepare_background_data(
-            temp_dataloader,
-            n_background=20,  # 개별 분석은 적은 배경 데이터로 충분
-            device=device
-        )
+    # Task Contribution waterfall 차트
+    visualizer.plot_task_contribution_waterfall(
+        contribution_result,
+        class_names=['NORMAL', 'MILD-MODERATE', 'SEVERE'],
+        save_name=f'task_contribution_{speaker_id}.png'
+    )
 
-        shap_result = shap_xai.explain_single_sample(
-            paragraph_audios,
-            paragraph_length,
-            word_audios,
-            word_length,
-            ddk_audios,
-            mpt_audios,
-            device=device
-        )
-        print("✅ SHAP 분석 완료\n")
-
-        # SHAP waterfall 차트 생성
-        visualizer.plot_shap_waterfall(
-            shap_result,
-            class_names=['NORMAL', 'MILD-MODERATE', 'SEVERE'],
-            save_name=f'shap_waterfall_{speaker_id}.png'
-        )
-
-    except Exception as e:
-        print(f"⚠️  SHAP 분석 실패: {str(e)}\n")
-        shap_result = None
-
-    # 5. Decision Boundary 분석 (대조 분석)
+    # 6. Decision Boundary 분석 (대조 분석)
     print("🔍 Decision Boundary 분석 중...")
     boundary_result = contrastive_xai.analyze_decision_boundary(
         paragraph_audios,
@@ -264,13 +263,33 @@ def analyze_single_speaker(
         }
     }
 
-    # SHAP 결과 추가 (있는 경우)
-    if shap_result is not None:
-        detailed_results['shap_analysis'] = {
-            'predicted_class': shap_result['predicted_class'],
-            'task_importance': shap_result['task_importance'],
-            'base_value': shap_result['base_value']
-        }
+    # Gradient Weighting 결과 추가
+    detailed_results['gradient_weighting_analysis'] = {
+        'target_class': grad_result['target_class'],
+        'task_gradients': {
+            task: {
+                'gradient_norm': grad['gradient_norm'],
+                'relative_importance': grad['relative_importance']
+            }
+            for task, grad in grad_result['task_gradients'].items()
+        },
+        'importance_ranking': grad_result['importance_ranking']
+    }
+
+    # Task Contribution 결과 추가
+    detailed_results['task_contribution_analysis'] = {
+        'predicted_class': contribution_result['predicted_class'],
+        'full_probabilities': contribution_result['full_probabilities'],
+        'task_contributions': {
+            task: {
+                'predicted_class_shift': contrib['predicted_class_shift'],
+                'contribution_score': contrib['contribution_score'],
+                'relative_importance': contrib['relative_importance']
+            }
+            for task, contrib in contribution_result['task_contributions'].items()
+        },
+        'importance_ranking': contribution_result['importance_ranking']
+    }
 
     # NumPy 배열 등을 JSON 직렬화 가능한 형태로 변환
     serializable_results = convert_to_serializable(detailed_results)

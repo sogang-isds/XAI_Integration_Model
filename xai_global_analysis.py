@@ -18,7 +18,11 @@ from datetime import datetime
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 from training.multi_task_fusion.whisper_multitask_shared_encoder import MultiTaskAllTasksSpeakerFusionModel
-from xai import AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI, SHAPBasedXAI, XAIVisualizer
+from xai import (
+    AttentionBasedXAI, PerturbationBasedXAI, GradientBasedXAI, ContrastiveXAI,
+    GradientTaskWeighting, TaskContributionAnalysis, EnsembleTaskImportance,
+    XAIVisualizer
+)
 
 
 def main():
@@ -47,23 +51,20 @@ def main():
                        help='Attention 분석 실행')
     parser.add_argument('--run_contrastive', action='store_true',
                        help='Contrastive 분석 실행 (클래스 차별화 및 오분류 패턴)')
-    parser.add_argument('--run_shap', action='store_true',
-                       help='SHAP 분석 실행')
+    parser.add_argument('--run_gradient_weighting', action='store_true',
+                       help='Gradient Weighting 분석 실행 (빠름, 재현 가능)')
+    parser.add_argument('--run_task_contribution', action='store_true',
+                       help='Task Contribution 분석 실행 (확률 기반, 직관적)')
+    parser.add_argument('--run_ensemble', action='store_true',
+                       help='Ensemble 분석 실행 (모든 방법 통합)')
     parser.add_argument('--max_samples_gradient', type=int, default=100,
                        help='Gradient 분석 최대 샘플 수')
     parser.add_argument('--max_samples_attention', type=int, default=200,
                        help='Attention 분석 최대 샘플 수')
     parser.add_argument('--max_samples_per_class', type=int, default=50,
                        help='Contrastive 분석: 클래스당 최대 샘플 수')
-    parser.add_argument('--max_samples_shap', type=int, default=100,
-                       help='SHAP 분석 최대 샘플 수')
-    parser.add_argument('--n_background_shap', type=int, default=50,
-                       help='SHAP 배경 데이터 샘플 수')
-    parser.add_argument('--shap_method', type=str, default='kernel',
-                       choices=['kernel', 'deep'],
-                       help='SHAP 방법: kernel (안정적, 기본값) 또는 deep (실험적)')
-    parser.add_argument('--random_seed', type=int, default=42,
-                       help='재현성을 위한 random seed (기본값: 42)')
+    parser.add_argument('--max_samples_task_analysis', type=int, default=100,
+                       help='Gradient Weighting 및 Task Contribution 최대 샘플 수')
 
     # 출력 설정
     parser.add_argument('--output_dir', type=str, default='xai_results',
@@ -264,90 +265,136 @@ def main():
             json.dump(contrastive_serializable, f, indent=2, ensure_ascii=False)
         print(f"✅ Contrastive 결과 저장: {contrastive_json_path}\n")
 
-    # ===== 5. SHAP 분석 =====
-    shap_global_importance = None
-    if args.run_shap:
+    # ===== 5. Gradient Weighting 분석 =====
+    gradient_weighting_importance = None
+    if args.run_gradient_weighting:
         print("\n" + "="*60)
-        print("🎯 SHAP 분석 시작")
+        print("⚡ Gradient Weighting 분석 시작")
         print("="*60 + "\n")
 
-        shap_xai = SHAPBasedXAI(model, method=args.shap_method, random_seed=args.random_seed)
-
-        # 배경 데이터 준비
-        print("📦 SHAP 배경 데이터 준비 중...")
-        shap_xai._prepare_background_data(
-            test_dataloader,
-            n_background=args.n_background_shap,
-            device=args.device
-        )
+        gradient_weighting = GradientTaskWeighting(model)
 
         # 배치 분석
-        print(f"\n📊 SHAP 분석 중 (최대 {args.max_samples_shap}개 샘플)...")
-        shap_batch_results = shap_xai.analyze_batch(
+        grad_batch_results = gradient_weighting.analyze_batch(
             test_dataloader,
-            max_samples=args.max_samples_shap,
+            max_samples=args.max_samples_task_analysis,
             device=args.device
         )
 
-        # 글로벌 중요도 계산
+        # 글로벌 중요도
         class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
-        shap_global_importance = shap_xai.compute_global_importance(
-            shap_batch_results,
+        gradient_weighting_importance = gradient_weighting.compute_global_importance(
+            grad_batch_results,
             class_names=class_names
         )
 
-        # 결과 저장
-        all_results['shap'] = {
-            'global_importance': shap_global_importance,
-            'num_analyzed_samples': shap_batch_results['n_samples']
-        }
+        all_results['gradient_weighting'] = gradient_weighting_importance
 
         # 시각화
-        print("\n📊 SHAP 시각화 생성 중...")
-
-        # 1. 중요도 바 차트
-        visualizer.plot_shap_importance(
-            shap_global_importance,
-            save_name='shap_importance.png'
+        visualizer.plot_gradient_weighting(
+            gradient_weighting_importance,
+            save_name='gradient_weighting.png'
         )
 
-        # 2. 히스토그램 (기존 beeswarm)
-        visualizer.plot_shap_histogram(
-            shap_batch_results,
-            save_name='shap_histogram.png'
+        # JSON 저장
+        grad_json_path = os.path.join(output_dir, 'gradient_weighting_results.json')
+        with open(grad_json_path, 'w', encoding='utf-8') as f:
+            json.dump(gradient_weighting_importance, f, indent=2, ensure_ascii=False)
+        print(f"✅ Gradient Weighting 결과 저장: {grad_json_path}\n")
+
+    # ===== 6. Task Contribution 분석 =====
+    task_contribution_importance = None
+    if args.run_task_contribution:
+        print("\n" + "="*60)
+        print("💡 Task Contribution 분석 시작")
+        print("="*60 + "\n")
+
+        task_contribution = TaskContributionAnalysis(model)
+
+        # 배치 분석
+        contrib_batch_results = task_contribution.analyze_batch(
+            test_dataloader,
+            max_samples=args.max_samples_task_analysis,
+            device=args.device
         )
 
-        # 3. Violin Plot
-        visualizer.plot_shap_violin(
-            shap_batch_results,
-            save_name='shap_violin.png'
+        # 글로벌 중요도
+        class_names = ['NORMAL', 'MILD-MODERATE', 'SEVERE']
+        task_contribution_importance = task_contribution.compute_global_importance(
+            contrib_batch_results,
+            class_names=class_names
         )
 
-        # 4. Box Plot
-        visualizer.plot_shap_boxplot(
-            shap_batch_results,
-            save_name='shap_boxplot.png'
+        all_results['task_contribution'] = task_contribution_importance
+
+        # JSON 저장
+        contrib_json_path = os.path.join(output_dir, 'task_contribution_results.json')
+        with open(contrib_json_path, 'w', encoding='utf-8') as f:
+            json.dump(task_contribution_importance, f, indent=2, ensure_ascii=False)
+        print(f"✅ Task Contribution 결과 저장: {contrib_json_path}\n")
+
+    # ===== 7. Ensemble 분석 =====
+    if args.run_ensemble and (loto_results is not None or global_importance is not None):
+        print("\n" + "="*60)
+        print("🎯 Ensemble 분석 시작")
+        print("="*60 + "\n")
+
+        ensemble_xai = EnsembleTaskImportance()
+
+        # 수집된 중요도들
+        loto_task_importance = loto_results['task_importance'] if loto_results else None
+
+        ig_task_importance = None
+        if global_importance:
+            ig_task_importance = {}
+            for task in ['paragraph', 'word', 'ddk', 'mpt']:
+                task_scores = []
+                for class_name in global_importance.keys():
+                    task_scores.append(global_importance[class_name][task]['mean'])
+                ig_task_importance[task] = np.mean(task_scores)
+
+        grad_task_importance = gradient_weighting_importance['task_avg_importance'] if gradient_weighting_importance else None
+        contrib_task_importance = task_contribution_importance['task_avg_importance'] if task_contribution_importance else None
+
+        # Ensemble 계산
+        ensemble_result = ensemble_xai.combine_importance_scores(
+            loto_task_importance,
+            global_importance,
+            gradient_importance=grad_task_importance,
+            contribution_importance=contrib_task_importance
         )
 
-        # 5. Beeswarm Combined (전통적 방식)
-        visualizer.plot_shap_beeswarm_combined(
-            shap_batch_results,
-            save_name='shap_beeswarm.png'
+        all_results['ensemble'] = ensemble_result
+
+        # 시각화
+        visualizer.plot_ensemble_importance(
+            ensemble_result,
+            save_name='ensemble_importance.png'
         )
 
-        # 6. 종합 요약 (3-in-1)
-        visualizer.plot_shap_summary_combined(
-            shap_batch_results,
-            save_name='shap_summary_combined.png'
+        visualizer.plot_method_agreement_heatmap(
+            ensemble_result,
+            save_name='method_agreement_heatmap.png'
         )
 
-        # JSON 저장 (numpy 배열은 제외)
-        shap_json_path = os.path.join(output_dir, 'shap_results.json')
-        with open(shap_json_path, 'w', encoding='utf-8') as f:
-            json.dump(shap_global_importance, f, indent=2, ensure_ascii=False)
-        print(f"✅ SHAP 결과 저장: {shap_json_path}\n")
+        # JSON 저장
+        ensemble_json_path = os.path.join(output_dir, 'ensemble_results.json')
+        with open(ensemble_json_path, 'w', encoding='utf-8') as f:
+            # NumPy 타입 변환
+            ensemble_serializable = {
+                'ensemble_importance': ensemble_result['ensemble_importance'],
+                'ensemble_ranking': ensemble_result['ensemble_ranking'],
+                'agreement_analysis': {
+                    'average_correlation': ensemble_result['agreement_analysis']['average_correlation'],
+                    'rank_agreement': ensemble_result['agreement_analysis']['rank_agreement'],
+                    'methods_used': ensemble_result['agreement_analysis']['methods_used']
+                },
+                'confidence_score': ensemble_result['confidence_score']
+            }
+            json.dump(ensemble_serializable, f, indent=2, ensure_ascii=False)
+        print(f"✅ Ensemble 결과 저장: {ensemble_json_path}\n")
 
-    # ===== 6. 종합 비교 =====
+    # ===== 8. 종합 비교 =====
     if args.run_loto and args.run_gradient:
         print("\n" + "="*60)
         print("📊 XAI 기법 비교 시각화")
@@ -356,7 +403,6 @@ def main():
         visualizer.plot_task_importance_comparison(
             global_importance,
             loto_results,
-            shap_results=shap_global_importance,
             save_name='task_importance_comparison.png'
         )
 
