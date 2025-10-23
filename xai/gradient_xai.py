@@ -285,6 +285,17 @@ class GradientBasedXAI:
         results = []
         sample_count = 0
 
+        import time
+        start_time = time.time()
+
+        # 예상 시간 출력
+        if max_samples:
+            estimated_time = max_samples * 2.5  # 샘플당 약 2.5초
+            print(f"\n📊 Integrated Gradients 분석 시작")
+            print(f"   - 분석 샘플 수: {max_samples}개")
+            print(f"   - ⏱️  예상 시간: ~{estimated_time / 60:.1f}분 (샘플당 ~2.5초)")
+            print(f"   - 진행 상황은 아래에서 확인하세요...\n")
+
         for batch in dataloader:
             paragraph_audios_list, word_audios_list, ddk_audios, mpt_audios, y, speaker_ids = batch
             batch_size = len(y)
