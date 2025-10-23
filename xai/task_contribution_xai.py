@@ -202,11 +202,58 @@ class TaskContributionAnalysis:
                 paragraph_length = len(paragraph_audios_list[i])
                 word_length = len(word_audios_list[i])
 
-                # Padding
-                para_tensor = torch.stack(para_sample[0]) if len(para_sample[0]) > 0 else torch.zeros(1, 80, 3000)
-                word_tensor = torch.stack(word_sample[0]) if len(word_sample[0]) > 0 else torch.zeros(1, 80, 3000)
-                ddk_tensor = torch.stack(ddk_sample[0]) if len(ddk_sample[0]) > 0 else torch.zeros(4, 80, 3000)
-                mpt_tensor = torch.stack(mpt_sample[0]) if len(mpt_sample[0]) > 0 else torch.zeros(3, 80, 3000)
+                # Padding (각 세그먼트의 길이가 다를 수 있으므로 처리)
+                # Paragraph
+                if len(para_sample[0]) > 0:
+                    max_len = max(seg.size(0) for seg in para_sample[0])
+                    padded_para = []
+                    for seg in para_sample[0]:
+                        if seg.size(0) < max_len:
+                            pad = torch.zeros(max_len - seg.size(0), device=seg.device)
+                            seg = torch.cat([seg, pad])
+                        padded_para.append(seg)
+                    para_tensor = torch.stack(padded_para)
+                else:
+                    para_tensor = torch.zeros(1, device=device)
+
+                # Word
+                if len(word_sample[0]) > 0:
+                    max_len = max(win.size(0) for win in word_sample[0])
+                    padded_word = []
+                    for win in word_sample[0]:
+                        if win.size(0) < max_len:
+                            pad = torch.zeros(max_len - win.size(0), device=win.device)
+                            win = torch.cat([win, pad])
+                        padded_word.append(win)
+                    word_tensor = torch.stack(padded_word)
+                else:
+                    word_tensor = torch.zeros(1, device=device)
+
+                # DDK
+                if len(ddk_sample[0]) > 0:
+                    max_len = max(audio.size(0) for audio in ddk_sample[0])
+                    padded_ddk = []
+                    for audio in ddk_sample[0]:
+                        if audio.size(0) < max_len:
+                            pad = torch.zeros(max_len - audio.size(0), device=audio.device)
+                            audio = torch.cat([audio, pad])
+                        padded_ddk.append(audio)
+                    ddk_tensor = torch.stack(padded_ddk)
+                else:
+                    ddk_tensor = torch.zeros(4, device=device)
+
+                # MPT
+                if len(mpt_sample[0]) > 0:
+                    max_len = max(audio.size(0) for audio in mpt_sample[0])
+                    padded_mpt = []
+                    for audio in mpt_sample[0]:
+                        if audio.size(0) < max_len:
+                            pad = torch.zeros(max_len - audio.size(0), device=audio.device)
+                            audio = torch.cat([audio, pad])
+                        padded_mpt.append(audio)
+                    mpt_tensor = torch.stack(padded_mpt)
+                else:
+                    mpt_tensor = torch.zeros(3, device=device)
 
                 try:
                     contrib_result = self.compute_task_contributions(
