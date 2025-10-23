@@ -380,8 +380,24 @@ class GradientBasedXAI:
                 results.append(result)
                 sample_count += 1
 
-                if sample_count % 10 == 0:
-                    print(f"Processed {sample_count} samples...")
+                # 10개마다 상세 진행 상황 출력
+                if sample_count % 10 == 0 and max_samples:
+                    elapsed_time = time.time() - start_time
+                    avg_time_per_sample = elapsed_time / sample_count
+                    remaining_samples = max_samples - sample_count
+                    remaining_time = remaining_samples * avg_time_per_sample
+
+                    print(f"   ✅ {sample_count}/{max_samples} 완료 ({sample_count/max_samples*100:.0f}%) | "
+                          f"평균 {avg_time_per_sample:.1f}초/샘플 | "
+                          f"남은 시간: ~{remaining_time / 60:.1f}분")
+
+        # 최종 시간 출력
+        total_time = time.time() - start_time
+        print(f"\n✅ Integrated Gradients 분석 완료")
+        print(f"   - 총 샘플: {sample_count}개")
+        print(f"   - 총 소요 시간: {total_time / 60:.1f}분")
+        if sample_count > 0:
+            print(f"   - 평균 속도: {total_time / sample_count:.1f}초/샘플\n")
 
         return results
 
