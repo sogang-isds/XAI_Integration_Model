@@ -52,7 +52,10 @@ class GradientTaskWeighting:
             태스크별 gradient 기반 중요도
         """
         self.model.to(device)
-        self.model.train()  # Gradient 계산을 위해 train 모드
+        self.model.eval()  # Dropout 비활성화 (재현성)
+
+        # Gradient 계산은 eval 모드에서도 가능
+        # Dropout/BatchNorm은 비활성화되어 재현성 보장
 
         # 배치 차원 추가
         paragraph_audios_batch = paragraph_audios.unsqueeze(0).to(device)
