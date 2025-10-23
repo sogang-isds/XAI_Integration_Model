@@ -207,7 +207,7 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
     def setup(self, stage: str):
         # AUDIO_DATA_HOME 기준으로 경로 구성
         paragraph_segments_base = os.path.join(AUDIO_DATA_HOME, "split/006_segments")
-        word_segments_base = os.path.join(AUDIO_DATA_HOME, "split/009_segments")
+        word_segments_base = os.path.join(AUDIO_DATA_HOME, "split/009_windows")
         complete_files_base = os.path.join(AUDIO_DATA_HOME, "split/complete_files")
         metadata_path = os.path.join(AUDIO_DATA_HOME, "split/speaker_metadata_v1.9.2.json")
 

@@ -45,7 +45,7 @@ class WordReadingSpeakerFusionModel(BaseWhisperModel):
 
     def setup(self, stage: str):
         # AUDIO_DATA_HOME 기준으로 경로 구성
-        windows_base = os.path.join(AUDIO_DATA_HOME, "split/009_segments")
+        windows_base = os.path.join(AUDIO_DATA_HOME, "split/009_windows")
         metadata_path = os.path.join(AUDIO_DATA_HOME, "split/speaker_metadata_v1.9.2.json")
 
         # stage에 따라 필요한 데이터셋만 로드

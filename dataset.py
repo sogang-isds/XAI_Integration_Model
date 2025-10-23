@@ -995,8 +995,8 @@ class MultiTaskAllTasksDataset(Dataset):
         # Paragraph 세그먼트는 split/006_segments 안에 있음
         self.paragraph_segments_base = os.path.join(base_audio_path, "split", "006_segments")
 
-        # Word Reading 윈도우는 split/009_segments 안에 있음
-        self.word_windows_base = os.path.join(base_audio_path, "split", "009_segments")
+        # Word Reading 윈도우는 split/009_windows 안에 있음
+        self.word_windows_base = os.path.join(base_audio_path, "split", "009_windows")
 
         # DDK 태스크별 화자 데이터 수집
         speaker_ddk_data = {}

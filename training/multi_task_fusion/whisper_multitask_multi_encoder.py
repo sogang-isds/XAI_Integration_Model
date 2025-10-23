@@ -337,7 +337,7 @@ class MultiTaskMultiEncoderModel(BaseWhisperModel):
         paragraph_segments_base = os.path.join(split_base, "006_segments")
 
         # Word Reading windows 경로
-        word_windows_base = os.path.join(split_base, "009_segments")
+        word_windows_base = os.path.join(split_base, "009_windows")
 
         # Complete files 경로
         complete_files_dir = os.path.join(split_base, "complete_files")
