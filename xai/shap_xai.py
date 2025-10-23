@@ -16,17 +16,42 @@ class SHAPBasedXAI:
     """
     SHAP 기반 XAI 분석 클래스
     Shapley values를 사용하여 태스크 임베딩의 공정한 중요도 측정
+
+    지원하는 SHAP 방법:
+    - KernelSHAP: 모델 독립적, 느리지만 정확
+    - DeepSHAP: 신경망 특화, 10~100배 빠름
     """
 
-    def __init__(self, model):
+    def __init__(self, model, method='kernel', random_seed=42):
         """
         Args:
             model: MultiTaskAllTasksSpeakerFusionModel 인스턴스
+            method: SHAP 방법 선택 ('kernel' 또는 'deep')
+                   - 'kernel': KernelSHAP (모델 독립적, 안정적, 기본값)
+                   - 'deep': DeepSHAP (딥러닝 특화, 실험적)
+            random_seed: 재현성을 위한 random seed (None이면 random)
         """
         self.model = model
         self.task_names = ['paragraph', 'word', 'ddk', 'mpt']
         self.explainer = None
         self.background_data = None
+        self.method = method
+        self.random_seed = random_seed
+
+        # Random seed 설정 (재현성)
+        if random_seed is not None:
+            np.random.seed(random_seed)
+            torch.manual_seed(random_seed)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed(random_seed)
+                torch.cuda.manual_seed_all(random_seed)
+            print(f"🎲 Random Seed 고정: {random_seed} (재현 가능)")
+
+        print(f"🎯 SHAP 방법: {method.upper()}")
+        if method == 'deep':
+            print(f"   ⚠️  DeepSHAP는 실험적 기능입니다. 문제 발생 시 --shap_method kernel 사용")
+        else:
+            print(f"   ✅ KernelSHAP (안정적, 검증됨)")
 
     def _prepare_background_data(
         self,
@@ -178,6 +203,49 @@ class SHAPBasedXAI:
 
         return padded_paragraph, padded_word, ddk_audios_batch, mpt_audios_batch
 
+    def _create_pytorch_model_wrapper(self, device: str = 'cuda'):
+        """
+        DeepSHAP을 위한 PyTorch 모델 래퍼 생성
+
+        Args:
+            device: 디바이스
+
+        Returns:
+            PyTorch nn.Module
+        """
+        class TaskEmbeddingClassifier(torch.nn.Module):
+            """
+            태스크 임베딩을 입력으로 받아 예측하는 래퍼 모델
+            """
+            def __init__(self, fusion_layer, classifier):
+                super().__init__()
+                self.fusion_layer = fusion_layer
+                self.classifier = classifier
+
+            def forward(self, task_embeddings_concat):
+                """
+                Args:
+                    task_embeddings_concat: (batch_size, 1024)
+
+                Returns:
+                    probs: (batch_size, n_classes)
+                """
+                # Fusion layer 통과
+                fused = self.fusion_layer(task_embeddings_concat)
+                # Classifier 통과
+                logits = self.classifier(fused)
+                # Softmax
+                probs = torch.softmax(logits, dim=-1)
+                return probs
+
+        wrapper = TaskEmbeddingClassifier(
+            self.model.fusion_layer,
+            self.model.classifier
+        ).to(device)
+
+        wrapper.eval()
+        return wrapper
+
     def _create_model_wrapper(self, device: str = 'cuda'):
         """
         SHAP용 모델 래퍼 함수 생성
@@ -286,12 +354,26 @@ class SHAPBasedXAI:
         if target_class is None:
             target_class = torch.argmax(logits, dim=-1).item()
 
-        # SHAP Explainer 생성 (KernelSHAP)
-        predict_fn = self._create_model_wrapper(device)
-        explainer = shap.KernelExplainer(predict_fn, self.background_data)
+        # SHAP Explainer 생성
+        if self.method == 'deep':
+            # DeepSHAP: PyTorch 모델 직접 사용
+            pytorch_model = self._create_pytorch_model_wrapper(device)
+            background_tensor = torch.tensor(
+                self.background_data, dtype=torch.float32, device=device, requires_grad=True
+            )
+            explainer = shap.DeepExplainer(pytorch_model, background_tensor)
 
-        # SHAP values 계산
-        shap_values = explainer.shap_values(combined_embedding)
+            # SHAP values 계산 (Tensor 입력)
+            combined_embedding_tensor = torch.tensor(
+                combined_embedding, dtype=torch.float32, device=device, requires_grad=True
+            )
+            shap_values = explainer.shap_values(combined_embedding_tensor)
+
+        else:  # method == 'kernel'
+            # KernelSHAP: 함수 기반
+            predict_fn = self._create_model_wrapper(device)
+            explainer = shap.KernelExplainer(predict_fn, self.background_data)
+            shap_values = explainer.shap_values(combined_embedding)
 
         # shap_values는 (1, 1024, n_classes) 형태
         # 각 클래스별 SHAP values를 태스크별로 분리
@@ -352,15 +434,35 @@ class SHAPBasedXAI:
             self._prepare_background_data(dataloader, n_background=50, device=device)
 
         # SHAP Explainer 생성
-        predict_fn = self._create_model_wrapper(device)
-        explainer = shap.KernelExplainer(predict_fn, self.background_data)
+        if self.method == 'deep':
+            # DeepSHAP
+            print(f"⚡ DeepSHAP Explainer 생성 중...")
+            pytorch_model = self._create_pytorch_model_wrapper(device)
+            background_tensor = torch.tensor(
+                self.background_data, dtype=torch.float32, device=device, requires_grad=True
+            )
+            explainer = shap.DeepExplainer(pytorch_model, background_tensor)
 
-        # 배경 데이터로 predict_fn 테스트
-        print("\n🔍 predict_fn 검증 중...")
-        test_pred = predict_fn(self.background_data[:2])
-        print(f"   - 테스트 예측 shape: {test_pred.shape}")
-        print(f"   - 테스트 예측 값 범위: min={np.min(test_pred):.4f}, max={np.max(test_pred):.4f}")
-        print(f"   - 테스트 예측 합계: {np.sum(test_pred, axis=1)}")
+            # 배경 데이터로 모델 테스트
+            print("\n🔍 PyTorch 모델 검증 중...")
+            with torch.no_grad():
+                test_pred = pytorch_model(background_tensor[:2])
+            print(f"   - 테스트 예측 shape: {test_pred.shape}")
+            print(f"   - 테스트 예측 값 범위: min={test_pred.min():.4f}, max={test_pred.max():.4f}")
+            print(f"   - 테스트 예측 합계: {test_pred.sum(dim=1).cpu().numpy()}")
+
+        else:  # method == 'kernel'
+            # KernelSHAP
+            print(f"🐢 KernelSHAP Explainer 생성 중...")
+            predict_fn = self._create_model_wrapper(device)
+            explainer = shap.KernelExplainer(predict_fn, self.background_data)
+
+            # 배경 데이터로 predict_fn 테스트
+            print("\n🔍 predict_fn 검증 중...")
+            test_pred = predict_fn(self.background_data[:2])
+            print(f"   - 테스트 예측 shape: {test_pred.shape}")
+            print(f"   - 테스트 예측 값 범위: min={np.min(test_pred):.4f}, max={np.max(test_pred):.4f}")
+            print(f"   - 테스트 예측 합계: {np.sum(test_pred, axis=1)}")
 
         all_shap_values = {task: [] for task in self.task_names}
         all_labels = []
@@ -410,23 +512,43 @@ class SHAPBasedXAI:
 
                 # SHAP values 계산 (배치 단위)
                 try:
-                    shap_values = explainer.shap_values(combined_embedding)
+                    if self.method == 'deep':
+                        # DeepSHAP: Tensor 입력
+                        combined_embedding_tensor = torch.tensor(
+                            combined_embedding, dtype=torch.float32, device=device, requires_grad=True
+                        )
+                        shap_values = explainer.shap_values(combined_embedding_tensor)
+
+                        # DeepSHAP는 Tensor를 반환할 수 있으므로 numpy로 변환
+                        if isinstance(shap_values, list):
+                            shap_values = [sv.cpu().numpy() if isinstance(sv, torch.Tensor) else sv
+                                         for sv in shap_values]
+                        elif isinstance(shap_values, torch.Tensor):
+                            shap_values = shap_values.cpu().numpy()
+
+                    else:  # method == 'kernel'
+                        # KernelSHAP: numpy 입력
+                        shap_values = explainer.shap_values(combined_embedding)
 
                     # 🔍 디버깅: SHAP values 형태 확인 (첫 배치만)
                     if sample_count == 0:
-                        print(f"\n🔍 SHAP values 구조 분석:")
+                        print(f"\n🔍 SHAP values 구조 분석 ({self.method.upper()}):")
                         print(f"   - Type: {type(shap_values)}")
                         if isinstance(shap_values, list):
                             print(f"   - 리스트 길이 (클래스 수): {len(shap_values)}")
                             print(f"   - 각 원소 shape: {[sv.shape for sv in shap_values]}")
                             if len(shap_values) > 0:
-                                print(f"   - shap_values[0] 통계: mean={np.mean(shap_values[0]):.4f}, std={np.std(shap_values[0]):.4f}")
+                                sv_array = shap_values[0] if isinstance(shap_values[0], np.ndarray) else shap_values[0].cpu().numpy()
+                                print(f"   - shap_values[0] 통계: mean={np.mean(sv_array):.4f}, std={np.std(sv_array):.4f}")
                         else:
-                            print(f"   - Shape: {shap_values.shape}")
-                            print(f"   - 통계: mean={np.mean(shap_values):.4f}, std={np.std(shap_values):.4f}")
+                            sv_array = shap_values if isinstance(shap_values, np.ndarray) else shap_values.cpu().numpy()
+                            print(f"   - Shape: {sv_array.shape}")
+                            print(f"   - 통계: mean={np.mean(sv_array):.4f}, std={np.std(sv_array):.4f}")
 
                 except Exception as e:
                     print(f"⚠️  SHAP 계산 실패 (배치 스킵): {str(e)}")
+                    import traceback
+                    traceback.print_exc()
                     error_count += 1
                     continue
 

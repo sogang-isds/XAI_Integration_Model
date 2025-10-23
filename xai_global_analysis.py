@@ -59,6 +59,11 @@ def main():
                        help='SHAP 분석 최대 샘플 수')
     parser.add_argument('--n_background_shap', type=int, default=50,
                        help='SHAP 배경 데이터 샘플 수')
+    parser.add_argument('--shap_method', type=str, default='kernel',
+                       choices=['kernel', 'deep'],
+                       help='SHAP 방법: kernel (안정적, 기본값) 또는 deep (실험적)')
+    parser.add_argument('--random_seed', type=int, default=42,
+                       help='재현성을 위한 random seed (기본값: 42)')
 
     # 출력 설정
     parser.add_argument('--output_dir', type=str, default='xai_results',
@@ -266,7 +271,7 @@ def main():
         print("🎯 SHAP 분석 시작")
         print("="*60 + "\n")
 
-        shap_xai = SHAPBasedXAI(model)
+        shap_xai = SHAPBasedXAI(model, method=args.shap_method, random_seed=args.random_seed)
 
         # 배경 데이터 준비
         print("📦 SHAP 배경 데이터 준비 중...")

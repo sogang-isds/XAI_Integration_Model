@@ -1365,8 +1365,10 @@ class XAIVisualizer:
             y_labels.append(task_name.upper())
 
             # Jitter 추가 (점들이 겹치지 않도록)
+            # Random seed 고정으로 재현성 확보
             n_samples = len(sample_means)
-            jitter = np.random.normal(0, 0.1, n_samples)
+            rng = np.random.RandomState(42)  # 고정된 seed
+            jitter = rng.normal(0, 0.1, n_samples)
 
             # 점 그리기 (색상은 SHAP value에 따라)
             scatter = ax.scatter(
@@ -1509,8 +1511,9 @@ class XAIVisualizer:
         for idx, (data, label) in enumerate(zip(data_list, labels_list)):
             y_pos = len(labels_list) - idx - 1
 
-            # Jitter
-            jitter = np.random.normal(0, 0.1, len(data))
+            # Jitter (재현성을 위해 고정 seed)
+            rng = np.random.RandomState(42 + idx)  # 태스크별로 다른 seed
+            jitter = rng.normal(0, 0.1, len(data))
 
             # 점 그리기
             task_name = label.lower()

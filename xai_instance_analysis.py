@@ -176,7 +176,7 @@ def analyze_single_speaker(
     shap_result = None
     try:
         print("🎯 SHAP 분석 중...")
-        shap_xai = SHAPBasedXAI(model)
+        shap_xai = SHAPBasedXAI(model, method='kernel', random_seed=42)  # KernelSHAP 사용 (재현 가능)
 
         # 배경 데이터가 필요하므로 임시로 전체 데이터셋의 일부를 사용
         # 실제 사용 시에는 미리 준비된 배경 데이터를 사용하는 것이 좋음
