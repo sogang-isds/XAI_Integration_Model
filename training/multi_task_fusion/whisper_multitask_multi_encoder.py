@@ -771,6 +771,7 @@ if __name__ == "__main__":
     parser.add_argument('--max_epochs', type=int, default=50)
     parser.add_argument('--n_gpu', type=int, default=1)
     parser.add_argument('--n_classes', type=int, default=3)
+    parser.add_argument('--accumulate_grad_batches', type=int, default=1, help='Number of batches to accumulate gradients before updating weights')
 
     # Multi-Task Fusion 특화 파라미터
     parser.add_argument('--max_paragraph_segments', type=int, default=None, help='Maximum number of paragraph segments per speaker (None = use all)')
@@ -802,8 +803,8 @@ if __name__ == "__main__":
     # DDP 전략 설정
     if args.n_gpu > 1:
         ddp_strategy = DDPStrategy(
-            find_unused_parameters=False,
-            static_graph=True
+            find_unused_parameters=True,
+            static_graph=False
         )
         sync_batchnorm = True
     else:
@@ -886,7 +887,7 @@ if __name__ == "__main__":
             strategy=ddp_strategy,
             sync_batchnorm=sync_batchnorm,
             gradient_clip_val=1.0,
-            accumulate_grad_batches=1,
+            accumulate_grad_batches=args.accumulate_grad_batches,
             log_every_n_steps=10,
             enable_checkpointing=True
         )
@@ -902,9 +903,6 @@ if __name__ == "__main__":
             enable_model_summary=True,
             strategy=ddp_strategy,
             sync_batchnorm=sync_batchnorm,
-            gradient_clip_val=1.0,
-            accumulate_grad_batches=1,
-            log_every_n_steps=10,
             enable_checkpointing=False
         )
 

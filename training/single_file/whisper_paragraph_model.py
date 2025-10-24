@@ -26,14 +26,14 @@ class ParagraphWhisperModel(BaseWhisperModel):
 
     def setup(self, stage: str):
         # AUDIO_DATA_HOME 기준으로 경로 구성
-        segments_base = os.path.join(AUDIO_DATA_HOME, "split/006_segments")
+        segments_base = os.path.join(AUDIO_DATA_HOME, "split/006_windows")
         metadata_path = os.path.join(AUDIO_DATA_HOME, "split/speaker_metadata_v1.9.2.json")
 
         # stage에 따라 필요한 데이터셋만 로드
         if stage == "fit" or stage is None:
             # 훈련 및 검증용 데이터셋
-            train_json = os.path.join(segments_base, "train_006_segments_complete.json")
-            valid_json = os.path.join(segments_base, "valid_006_segments_complete.json")
+            train_json = os.path.join(segments_base, "train_006_windows_complete.json")
+            valid_json = os.path.join(segments_base, "valid_006_windows_complete.json")
 
             self.train_dataset = ParagraphDataset(train_json, metadata_path, segments_base)
             self.valid_dataset = ParagraphDataset(valid_json, metadata_path, segments_base)
@@ -44,7 +44,7 @@ class ParagraphWhisperModel(BaseWhisperModel):
 
         if stage == "test" or stage is None:
             # 테스트용 데이터셋
-            test_json = os.path.join(segments_base, "test_006_segments_complete.json")
+            test_json = os.path.join(segments_base, "test_006_windows_complete.json")
             self.test_dataset = ParagraphDataset(test_json, metadata_path, segments_base)
 
             # 테스트 데이터셋 통계 출력
