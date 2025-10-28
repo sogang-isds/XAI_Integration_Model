@@ -90,6 +90,92 @@ def transform_markdown_file(content: str) -> str:
     return content
 
 
+def generate_requirements_txt() -> str:
+    """pyproject.toml에서 requirements.txt 생성"""
+    pyproject_path = MAIN_REPO / "pyproject.toml"
+
+    if not pyproject_path.exists():
+        print(f"⚠ 경고: {pyproject_path} 파일을 찾을 수 없습니다.")
+        return ""
+
+    # pyproject.toml 읽기
+    with open(pyproject_path, 'r', encoding='utf-8') as f:
+        content = f.read()
+
+    # dependencies 섹션 파싱
+    dependencies = []
+    in_dependencies = False
+
+    for line in content.split('\n'):
+        line = line.strip()
+
+        # dependencies 섹션 시작
+        if line.startswith('dependencies = ['):
+            in_dependencies = True
+            continue
+
+        # dependencies 섹션 종료
+        if in_dependencies and line.startswith(']'):
+            break
+
+        # dependency 항목 추출
+        if in_dependencies and line.startswith('"'):
+            # "package>=version", 형식에서 추출
+            dep = line.strip('",').strip()
+            if dep:
+                dependencies.append(dep)
+
+    # 카테고리별로 분류
+    core_dl = []
+    audio = []
+    ml = []
+    viz = []
+    utils = []
+
+    for dep in dependencies:
+        pkg_name = dep.split('>=')[0].split('==')[0].strip()
+
+        if pkg_name in ['torch', 'torchaudio', 'torchvision', 'pytorch-lightning', 'transformers']:
+            core_dl.append(dep)
+        elif pkg_name in ['librosa', 'torchcodec']:
+            audio.append(dep)
+        elif pkg_name in ['scikit-learn']:
+            ml.append(dep)
+        elif pkg_name in ['matplotlib', 'seaborn', 'tensorboard', 'umap-learn']:
+            viz.append(dep)
+        else:
+            utils.append(dep)
+
+    # requirements.txt 형식으로 생성
+    lines = []
+
+    if core_dl:
+        lines.append("# Core Deep Learning")
+        lines.extend(core_dl)
+        lines.append("")
+
+    if audio:
+        lines.append("# Audio Processing")
+        lines.extend(audio)
+        lines.append("")
+
+    if ml:
+        lines.append("# Machine Learning")
+        lines.extend(ml)
+        lines.append("")
+
+    if viz:
+        lines.append("# Visualization")
+        lines.extend(viz)
+        lines.append("")
+
+    if utils:
+        lines.append("# Utilities")
+        lines.extend(utils)
+
+    return '\n'.join(lines)
+
+
 def sync_files():
     """파일 동기화 실행"""
     print(f"{'='*60}")
@@ -122,6 +208,17 @@ def sync_files():
             f.write(content)
 
         print(f"✓ 변환: {src_rel} → {dst_rel}")
+
+    # requirements.txt 생성
+    print("\n📦 requirements.txt 생성 중...")
+    requirements_content = generate_requirements_txt()
+    if requirements_content:
+        requirements_path = PUBLIC_REPO / "requirements.txt"
+        with open(requirements_path, 'w', encoding='utf-8') as f:
+            f.write(requirements_content)
+        print(f"✓ 생성: requirements.txt")
+    else:
+        print("⚠ requirements.txt 생성 실패")
 
     print(f"\n{'='*60}")
     print(f"동기화 완료!")
