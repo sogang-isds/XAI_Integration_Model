@@ -30,11 +30,6 @@ FILE_MAPPINGS = {
     "common.py": "src/common.py",
     "get_features.py": "src/get_features.py",
 
-    # 문서
-    "docs/model_architecture_multitask_shared_encoder.md": "docs/MODEL_ARCHITECTURE.md",
-    "docs/METHODOLOGY.md": "docs/METHODOLOGY.md",
-    "docs/TASK_DEFINITION.md": "docs/TASK_DEFINITION.md",
-
     # 설정
     "pyproject.toml": "pyproject.toml",
 }
