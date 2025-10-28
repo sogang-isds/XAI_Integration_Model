@@ -712,8 +712,8 @@ class MultiTaskFusionDataset(Dataset):
         self.ddk_task_codes = ddk_task_codes
         self.mpt_task_codes = mpt_task_codes
 
-        # Paragraph 세그먼트는 split/006_segments 안에 있음
-        self.paragraph_segments_base = os.path.join(base_audio_path, "split", "006_segments")
+        # Paragraph 윈도우는 split/006_windows 안에 있음
+        self.paragraph_segments_base = os.path.join(base_audio_path, "split", "006_windows")
 
         # DDK 태스크별 화자 데이터 수집
         speaker_ddk_data = {}
@@ -992,8 +992,8 @@ class MultiTaskAllTasksDataset(Dataset):
         self.ddk_task_codes = ddk_task_codes
         self.mpt_task_codes = mpt_task_codes
 
-        # Paragraph 세그먼트는 split/006_segments 안에 있음
-        self.paragraph_segments_base = os.path.join(base_audio_path, "split", "006_segments")
+        # Paragraph 윈도우는 split/006_windows 안에 있음
+        self.paragraph_segments_base = os.path.join(base_audio_path, "split", "006_windows")
 
         # Word Reading 윈도우는 split/009_windows 안에 있음
         self.word_windows_base = os.path.join(base_audio_path, "split", "009_windows")

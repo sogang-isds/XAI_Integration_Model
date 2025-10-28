@@ -206,7 +206,7 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
 
     def setup(self, stage: str):
         # AUDIO_DATA_HOME 기준으로 경로 구성
-        paragraph_segments_base = os.path.join(AUDIO_DATA_HOME, "split/006_segments")
+        paragraph_windows_base = os.path.join(AUDIO_DATA_HOME, "split/006_windows")
         word_segments_base = os.path.join(AUDIO_DATA_HOME, "split/009_windows")
         complete_files_base = os.path.join(AUDIO_DATA_HOME, "split/complete_files")
         metadata_path = os.path.join(AUDIO_DATA_HOME, "split/speaker_metadata_v1.9.2.json")
@@ -214,8 +214,8 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
         # stage에 따라 필요한 데이터셋만 로드
         if stage == "fit" or stage is None:
             # 훈련 및 검증용 데이터셋
-            train_paragraph_json = os.path.join(paragraph_segments_base, "train_006_segments_complete.json")
-            valid_paragraph_json = os.path.join(paragraph_segments_base, "valid_006_segments_complete.json")
+            train_paragraph_json = os.path.join(paragraph_windows_base, "train_006_windows_complete.json")
+            valid_paragraph_json = os.path.join(paragraph_windows_base, "valid_006_windows_complete.json")
             train_word_json = os.path.join(word_segments_base, "train_009_windows_complete.json")
             valid_word_json = os.path.join(word_segments_base, "valid_009_windows_complete.json")
             train_complete_files_json = os.path.join(complete_files_base, "train_complete_files_v1.9.2.json")
@@ -238,7 +238,7 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
 
         if stage == "test" or stage is None:
             # 테스트용 데이터셋
-            test_paragraph_json = os.path.join(paragraph_segments_base, "test_006_segments_complete.json")
+            test_paragraph_json = os.path.join(paragraph_windows_base, "test_006_windows_complete.json")
             test_word_json = os.path.join(word_segments_base, "test_009_windows_complete.json")
             test_complete_files_json = os.path.join(complete_files_base, "test_complete_files_v1.9.2.json")
 
@@ -711,8 +711,7 @@ def main():
 
     # DDP 전략 설정
     ddp_strategy = DDPStrategy(
-        find_unused_parameters=False,
-        static_graph=True
+        find_unused_parameters=True,  # Multi-GPU 안정성을 위해 True 사용
     )
 
     if args.is_train:
