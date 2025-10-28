@@ -94,18 +94,39 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    A[화자 음성<br/>N개 세그먼트] --> B[Whisper<br/>Encoder]
-    B --> C[후처리<br/>레이어]
-    C --> D[Attention<br/>Pooling]
-    D --> E[분류기]
-    E --> F[심각도<br/>예측]
+    A["화자 음성<br/>N개 세그먼트<br/>(B, N, seq_len)"] --> FE["Feature<br/>Extractor<br/>(B*N, 80, 3000)"]
+    FE --> B["Whisper<br/>Encoder<br/>(B*N, ~1500, 768)"]
+    B --> C["후처리 레이어<br/>Linear+Pool<br/>(B*N, 256)"]
+    C --> R["Reshape<br/>(B, N, 256)"]
+    R --> D["Attention<br/>Pooling<br/>(B, 256)"]
+    D --> E["분류기<br/>FC Layers<br/>(B, 3)"]
+    E --> F["심각도 예측<br/>Softmax<br/>(B, 3)"]
 
     style A fill:#e3f2fd
+    style FE fill:#fff9c4
     style B fill:#fff3e0
     style C fill:#f3e5f5
+    style R fill:#e1f5fe
     style D fill:#e8f5e9
     style E fill:#fce4ec
-    style F fill:#fff9c4
+    style F fill:#c8e6c9
+```
+
+**Shape 정보 설명**:
+- **B**: Batch size (화자 수)
+- **N**: 세그먼트 수 (화자별 가변)
+- **seq_len**: 오디오 길이 (가변, 최대 30초)
+- **80**: Mel-frequency bins
+- **3000**: Time steps (30초 고정)
+- **~1500**: Whisper Encoder 출력 time steps
+- **768**: Whisper hidden dimension
+- **256**: 후처리 후 임베딩 차원
+- **3**: 심각도 클래스 수 (Normal, Mild-Moderate, Severe)
+
+**핵심 메커니즘**:
+- **B*N 배치 처리**: 모든 세그먼트를 한 번에 처리하여 효율성 향상
+- **Reshape**: 세그먼트별 임베딩을 화자별로 재구성
+- **Attention Pooling**: 세그먼트 중요도를 학습하여 화자 단위 임베딩 생성
 ```
 
 ### Late Fusion 메커니즘 (PPT용)
