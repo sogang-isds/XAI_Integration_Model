@@ -3,6 +3,7 @@
 다양한 태스크에서 재사용 가능한 모델 레이어 및 컴포넌트들을 모아놓은 모듈
 """
 
+import os
 import torch
 import torch.nn as nn
 import pytorch_lightning as pl
@@ -317,9 +318,35 @@ class BaseWhisperModel(pl.LightningModule):
             print(f"{name}: {acc:.4f} ({cf.diagonal()[i]}/{cf.sum(axis=1)[i]})")
         print(f"{'='*60}\n")
 
+        # 틀린 샘플들만 출력
+        misclassified_indices = np.where(true_y != pred_y)[0]
+        if len(misclassified_indices) > 0:
+            print(f"\n{'='*60}")
+            print(f"❌ 오분류된 샘플 ({aggregation_level})")
+            print(f"{'='*60}")
+            print(f"총 {len(misclassified_indices)}개의 샘플이 오분류되었습니다.\n")
+
+            # 테이블 헤더
+            print(f"{'No.':<5} {'화자/파일 ID':<20} {'정답':<20} {'예측':<20}")
+            print(f"{'-'*70}")
+
+            for idx, i in enumerate(misclassified_indices, 1):
+                wav_file = all_wav_files[i]
+                # 화자 ID 또는 파일명 추출
+                filename = os.path.basename(wav_file)
+                speaker_id = filename.split('_')[0] if '_' in filename else filename
+
+                true_label = class_names[true_y[i]]
+                pred_label = class_names[pred_y[i]]
+
+                print(f"{idx:<5} {speaker_id:<20} {true_label:<20} {pred_label:<20}")
+
+            print(f"{'='*60}\n")
+        else:
+            print(f"\n✅ 모든 샘플이 정확하게 분류되었습니다!\n")
+
         # 화자별 Voting 수행
         # 세그먼트/윈도우 단위 추론 또는 Multi-file 추론인 경우 화자별 voting 수행
-        import os
         is_segment_level = any('_seg' in os.path.basename(wav_file) or '_win' in os.path.basename(wav_file) for wav_file in all_wav_files[:min(5, len(all_wav_files))])
 
         # DDK/MPT Single File 모델: 여러 태스크 파일을 화자별로 묶어서 voting
@@ -398,6 +425,32 @@ class BaseWhisperModel(pl.LightningModule):
                 print(f"{name}: {acc:.4f} ({speaker_cf.diagonal()[i]}/{speaker_cf.sum(axis=1)[i]})")
             print(f"{'='*60}\n")
 
+            # 화자별 Voting에서 틀린 샘플들만 출력
+            speaker_ids_list = sorted(speaker_predictions.keys())
+            misclassified_speaker_indices = np.where(speaker_true_labels != speaker_voted_labels)[0]
+
+            if len(misclassified_speaker_indices) > 0:
+                print(f"\n{'='*60}")
+                print(f"❌ 오분류된 화자 (Voting 결과)")
+                print(f"{'='*60}")
+                print(f"총 {len(misclassified_speaker_indices)}명의 화자가 오분류되었습니다.\n")
+
+                # 테이블 헤더
+                print(f"{'No.':<5} {'화자 ID':<15} {'정답':<20} {'예측':<20} {'세그먼트 수':<12}")
+                print(f"{'-'*75}")
+
+                for idx, i in enumerate(misclassified_speaker_indices, 1):
+                    speaker_id = speaker_ids_list[i]
+                    true_label = class_names[speaker_true_labels[i]]
+                    pred_label = class_names[speaker_voted_labels[i]]
+                    num_segments = len(speaker_predictions[speaker_id]['preds'])
+
+                    print(f"{idx:<5} {speaker_id:<15} {true_label:<20} {pred_label:<20} {num_segments:<12}")
+
+                print(f"{'='*60}\n")
+            else:
+                print(f"\n✅ 모든 화자가 정확하게 분류되었습니다!\n")
+
             # 화자별 결과를 모델에 저장
             self.last_test_speaker_results = {
                 'speaker_ids': sorted(speaker_predictions.keys()),
@@ -422,7 +475,6 @@ class BaseWhisperModel(pl.LightningModule):
         if experiment_id is None and ckpt_path:
             # 체크포인트 경로에서 experiment_id 추출
             # 예: checkpoints/single_task/paragraph/ddp_test1/exp_20250930_173024/file.ckpt
-            import os
             ckpt_dir = os.path.dirname(ckpt_path)
             experiment_id = os.path.basename(ckpt_dir)
             print(f"체크포인트 경로에서 추출된 experiment_id: {experiment_id}")
