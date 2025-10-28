@@ -327,6 +327,17 @@ def main():
 
         all_results['task_contribution'] = task_contribution_importance
 
+        # 시각화
+        visualizer.plot_task_contribution_global(
+            task_contribution_importance,
+            save_name='task_contribution_global.png'
+        )
+
+        visualizer.plot_class_specific_task_contribution(
+            task_contribution_importance,
+            save_name='class_specific_task_contribution.png'
+        )
+
         # JSON 저장
         contrib_json_path = os.path.join(output_dir, 'task_contribution_results.json')
         with open(contrib_json_path, 'w', encoding='utf-8') as f:

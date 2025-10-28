@@ -1185,3 +1185,142 @@ class XAIVisualizer:
         plt.close()
 
         print(f"✅ 방법 간 일치도 히트맵 저장: {save_path}")
+
+    def plot_task_contribution_global(
+        self,
+        contribution_importance: Dict,
+        save_name: str = 'task_contribution_global.png'
+    ):
+        """
+        글로벌 Task Contribution 시각화 (클래스별 평균 기여도)
+
+        Args:
+            contribution_importance: TaskContributionAnalysis.compute_global_importance()의 결과
+            save_name: 저장 파일명
+        """
+        class_specific = contribution_importance['class_specific_importance']
+        task_avg_importance = contribution_importance['task_avg_importance']
+        task_ranking = contribution_importance['task_ranking']
+
+        fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+
+        # === 1. 전체 평균 태스크 기여도 ===
+        ax = axes[0]
+        tasks = [task for task, _ in task_ranking]
+        importances = [importance for _, importance in task_ranking]
+
+        colors = [self.task_colors[task] for task in tasks]
+
+        bars = ax.barh(tasks, importances, color=colors, alpha=0.7, edgecolor='black')
+        ax.set_xlabel('Average Contribution Score', fontsize=12)
+        ax.set_title('Overall Task Contribution (All Classes)', fontsize=12, fontweight='bold')
+        ax.grid(axis='x', alpha=0.3)
+
+        # 값 표시
+        for i, bar in enumerate(bars):
+            width = bar.get_width()
+            ax.text(width, bar.get_y() + bar.get_height()/2,
+                   f'{width:.4f}',
+                   ha='left', va='center', fontsize=10)
+
+        # === 2. 클래스별 태스크 기여도 ===
+        ax = axes[1]
+
+        class_names = list(class_specific.keys())
+        tasks_all = ['paragraph', 'word', 'ddk', 'mpt']
+        n_classes = len(class_names)
+        x = np.arange(len(tasks_all))
+        width = 0.8 / n_classes
+
+        class_colors = ['#90EE90', '#FFD700', '#FF6347']
+
+        for i, class_name in enumerate(class_names):
+            class_importances = [
+                class_specific[class_name][task]['mean']
+                for task in tasks_all
+            ]
+
+            offset = (i - n_classes/2 + 0.5) * width
+            ax.bar(x + offset, class_importances, width,
+                  label=class_name, color=class_colors[i % len(class_colors)], alpha=0.8)
+
+        ax.set_xlabel('Task', fontsize=12)
+        ax.set_ylabel('Average Contribution Score', fontsize=12)
+        ax.set_title('Class-Specific Task Contribution', fontsize=12, fontweight='bold')
+        ax.set_xticks(x)
+        ax.set_xticklabels(tasks_all)
+        ax.legend()
+        ax.grid(axis='y', alpha=0.3)
+
+        plt.tight_layout()
+        save_path = os.path.join(self.output_dir, save_name)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+
+        print(f"✅ 글로벌 Task Contribution 시각화 저장: {save_path}")
+
+    def plot_class_specific_task_contribution(
+        self,
+        contribution_importance: Dict,
+        save_name: str = 'class_specific_task_contribution.png'
+    ):
+        """
+        클래스별 Task Contribution 상세 비교
+
+        Args:
+            contribution_importance: TaskContributionAnalysis.compute_global_importance()의 결과
+            save_name: 저장 파일명
+        """
+        class_specific = contribution_importance['class_specific_importance']
+        tasks = ['paragraph', 'word', 'ddk', 'mpt']
+        class_names = list(class_specific.keys())
+
+        # 클래스별 태스크 중요도 추출
+        data = []
+        std_data = []
+        for class_name in class_names:
+            class_importances = [
+                class_specific[class_name][task]['mean']
+                for task in tasks
+            ]
+            class_stds = [
+                class_specific[class_name][task]['std']
+                for task in tasks
+            ]
+            data.append(class_importances)
+            std_data.append(class_stds)
+
+        data = np.array(data)  # (n_classes, n_tasks)
+        std_data = np.array(std_data)
+
+        fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+
+        class_colors = ['#90EE90', '#FFD700', '#FF6347']
+
+        # === 각 클래스별 막대 그래프 ===
+        for i, (class_name, ax) in enumerate(zip(class_names, axes)):
+            colors_task = [self.task_colors[task] for task in tasks]
+
+            bars = ax.bar(tasks, data[i], yerr=std_data[i],
+                         color=colors_task, alpha=0.7, edgecolor='black',
+                         capsize=5, error_kw={'linewidth': 2})
+
+            ax.set_ylabel('Contribution Score', fontsize=11)
+            ax.set_title(f'{class_name}', fontsize=12, fontweight='bold')
+            ax.grid(axis='y', alpha=0.3)
+
+            # 값 표시
+            for j, bar in enumerate(bars):
+                height = bar.get_height()
+                ax.text(bar.get_x() + bar.get_width()/2., height + std_data[i][j],
+                       f'{height:.3f}',
+                       ha='center', va='bottom', fontsize=9)
+
+        plt.suptitle('Task Contribution by Severity Class (with Std Dev)',
+                    fontsize=14, fontweight='bold')
+        plt.tight_layout()
+        save_path = os.path.join(self.output_dir, save_name)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+
+        print(f"✅ 클래스별 Task Contribution 상세 비교 저장: {save_path}")

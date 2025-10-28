@@ -300,10 +300,10 @@ def analyze_single_speaker(
     print(f"✅ 상세 결과 저장: {json_path}\n")
 
     # 7. 결과 요약 출력
-    print_analysis_summary(speaker_id, attention_result, gradient_result, perturbation_result, boundary_result)
+    print_analysis_summary(speaker_id, attention_result, gradient_result, perturbation_result, boundary_result, contribution_result, grad_result)
 
 
-def print_analysis_summary(speaker_id, attention_result, gradient_result, perturbation_result, boundary_result):
+def print_analysis_summary(speaker_id, attention_result, gradient_result, perturbation_result, boundary_result, contribution_result, grad_result):
     """분석 결과 요약 출력"""
     print(f"\n{'='*60}")
     print(f"📋 {speaker_id} 분석 요약")
@@ -322,6 +322,18 @@ def print_analysis_summary(speaker_id, attention_result, gradient_result, pertur
     # Integrated Gradients 중요도
     print("📊 태스크 중요도 (Integrated Gradients):")
     for task, importance in gradient_result['importance_ranking']:
+        print(f"   {task}: {importance:.4f}")
+    print()
+
+    # Gradient Weighting 중요도
+    print("⚡ 태스크 중요도 (Gradient Weighting):")
+    for task, importance in grad_result['importance_ranking']:
+        print(f"   {task}: {importance:.4f}")
+    print()
+
+    # Task Contribution 중요도
+    print("💡 태스크 기여도 (Task Contribution):")
+    for task, importance in contribution_result['importance_ranking']:
         print(f"   {task}: {importance:.4f}")
     print()
 
