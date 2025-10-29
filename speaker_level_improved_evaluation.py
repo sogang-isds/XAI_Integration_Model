@@ -128,10 +128,9 @@ class ImprovedSpeakerLevelEvaluator:
                 y = y.to(self.device)
 
                 batch_size = audio.size(0)
-                audio_list = []
-                for i in range(batch_size):
-                    audio_sample = audio[i].squeeze().cpu().numpy()
-                    audio_list.append(audio_sample)
+                # 배치 전체를 한 번에 CPU로 전송 (최적화)
+                audio_numpy = audio.squeeze().cpu().numpy()
+                audio_list = list(audio_numpy)
 
                 # Whisper 특징 추출
                 inputs = self.base_model.feature_extractor(

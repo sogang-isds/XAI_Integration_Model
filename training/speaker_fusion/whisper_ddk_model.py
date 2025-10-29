@@ -43,11 +43,10 @@ class DDKWhisperModel(BaseWhisperModel):
             # 각 태스크별 오디오 추출: [B, T]
             task_audio = audio_input[:, task_idx, :]
 
-            # Feature extraction용 오디오 리스트 준비
-            audio_list = []
-            for i in range(batch_size):
-                audio_sample = task_audio[i].squeeze().cpu().numpy()
-                audio_list.append(audio_sample)
+            # 배치 전체를 한 번에 CPU로 전송 (최적화: 개별 전송 대신 배치 단위)
+            audio_numpy = task_audio.squeeze().cpu().numpy()
+            # numpy 배열을 리스트로 변환 (feature_extractor 입력 형식)
+            audio_list = list(audio_numpy)
 
             # Whisper feature extraction
             inputs = self.feature_extractor(

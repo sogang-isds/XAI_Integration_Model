@@ -179,11 +179,10 @@ class BaseWhisperModel(pl.LightningModule):
         # DDP 환경에서 안전한 처리를 위해 CPU에서 전처리 후 GPU로 이동
         batch_size = audio_input.size(0)
 
-        # 배치별로 처리하여 메모리 효율성 향상
-        audio_list = []
-        for i in range(batch_size):
-            audio_sample = audio_input[i].squeeze().cpu().numpy()
-            audio_list.append(audio_sample)
+        # 배치 전체를 한 번에 CPU로 전송 (최적화: 개별 전송 대신 배치 단위)
+        audio_numpy = audio_input.squeeze().cpu().numpy()
+        # numpy 배열을 리스트로 변환 (feature_extractor 입력 형식)
+        audio_list = list(audio_numpy)
 
         # Feature extraction (Whisper는 30초 고정 길이를 기대함)
         inputs = self.feature_extractor(
