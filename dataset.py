@@ -1,11 +1,15 @@
-from get_features import get_features, my_padding
+# Standard library
+import json
+import os
+import warnings
+
+# External libraries
 import torch
 import torchaudio
-from torch.utils.data import Dataset, DataLoader
-import os
-import glob
-import json
-import warnings
+from torch.utils.data import Dataset
+
+# Internal modules
+from get_features import my_padding
 
 
 def prepare_data(wav, pad_size = 15):

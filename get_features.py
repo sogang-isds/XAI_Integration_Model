@@ -1,18 +1,18 @@
-from common import APP_ROOT
-# from intelligibility_model import PTKModel
-# from vad_model import VADModel
-# from ddk.features import DDK
-# from loguru import logging
+# Standard library
 import os
-from math import ceil, isnan
 from argparse import Namespace
+from math import ceil, isnan
 
-import torch
-import torchaudio
+# External libraries
 import librosa
 import numpy as np
+import torch
+import torchaudio
 
-# prepare_data 함수는 dataset.py에 통합되었습니다.
+# Internal modules
+from common import APP_ROOT
+
+# Note: prepare_data 함수는 dataset.py에 통합되었습니다.
 # dataset.py의 prepare_data(wav, pad_size=15)를 사용하세요.
 
 def my_padding(y, pad_size):

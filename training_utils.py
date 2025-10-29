@@ -3,17 +3,22 @@
 다양한 태스크에서 재사용 가능한 학습 관련 함수들을 모아놓은 모듈
 """
 
+# Standard library
+import json
 import os
+from datetime import datetime
+
+# External libraries
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
 import torch
 import torch.distributed as dist
-from datetime import datetime
-import json
-import pandas as pd
-from sklearn.metrics import confusion_matrix, f1_score
-import matplotlib.pyplot as plt
-import seaborn as sns
-import numpy as np
 from pytorch_lightning.callbacks import ModelCheckpoint
+from sklearn.metrics import confusion_matrix, f1_score
+
+# Internal modules
 from common import AUDIO_DATA_HOME
 
 
