@@ -12,9 +12,13 @@ from torch.utils.data import Dataset
 from get_features import my_padding
 
 
-def prepare_data(wav, pad_size = 15):
+def prepare_data(wav, pad_size=None):
     """
-    First time setup of the dataset
+    오디오 파일 로드 및 전처리
+
+    Args:
+        wav: 오디오 파일 경로
+        pad_size: 패딩 크기(초). None이면 패딩하지 않음 (Whisper가 자동 처리)
     """
     # 기존 API 사용시 경고 무시하고 안정적인 로딩
     with warnings.catch_warnings():
@@ -31,8 +35,9 @@ def prepare_data(wav, pad_size = 15):
     elif y.dim() > 1: # 이미 모노인 경우
         y = y.squeeze(0)
 
-    # 패딩
-    y = my_padding(y, 16000*pad_size)
+    # 패딩 (옵션)
+    if pad_size is not None:
+        y = my_padding(y, 16000 * pad_size)
 
     return y
 
@@ -100,10 +105,9 @@ class SingleFileDataset(BaseAudioDataset):
     단일 파일 단위 데이터셋 베이스 클래스
     각 샘플이 하나의 오디오 파일을 반환
     """
-    def __init__(self, json_path, metadata_path, base_audio_path, task_codes, pad_size=15):
+    def __init__(self, json_path, metadata_path, base_audio_path, task_codes):
         super().__init__(json_path, metadata_path, base_audio_path)
         self.task_codes = task_codes
-        self.pad_size = pad_size
         self._build_samples()
         self._print_statistics()
 
@@ -151,8 +155,8 @@ class SingleFileDataset(BaseAudioDataset):
         # 오디오 파일 경로 구성
         audio_path = os.path.join(self.base_audio_path, sample['wav'])
 
-        # 오디오 로드 및 전처리
-        audio = prepare_data(audio_path, pad_size=self.pad_size)
+        # 오디오 로드 및 전처리 (Whisper가 30초로 패딩 처리)
+        audio = prepare_data(audio_path)
 
         # 라벨
         label = torch.tensor(sample['severity'], dtype=torch.long)
@@ -165,10 +169,9 @@ class SpeakerLevelDataset(BaseAudioDataset):
     화자 단위 데이터셋 베이스 클래스
     화자별로 여러 오디오 파일을 리스트로 반환
     """
-    def __init__(self, json_path, metadata_path, base_audio_path, max_items=None, pad_size=15):
+    def __init__(self, json_path, metadata_path, base_audio_path, max_items=None):
         super().__init__(json_path, metadata_path, base_audio_path)
         self.max_items = max_items
-        self.pad_size = pad_size
         self._build_samples()
         self._print_statistics()
 
@@ -205,7 +208,7 @@ class SpeakerLevelDataset(BaseAudioDataset):
         item_audios = []
         for item in sample['items']:
             audio_path = os.path.join(self.base_audio_path, item['wav_file'] if 'wav_file' in item else item['wav'])
-            audio = prepare_data(audio_path, pad_size=self.pad_size)
+            audio = prepare_data(audio_path)  # Whisper가 30초로 패딩 처리
             item_audios.append(audio)
 
         # 라벨
@@ -218,10 +221,9 @@ class SpeakerLevelDataset(BaseAudioDataset):
 
 class DDKFusionDataset(BaseAudioDataset):
     """DDK 태스크(002-005) 융합용 데이터셋 - 화자별 모든 태스크 결합"""
-    def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['002', '003', '004', '005'], pad_size=15):
+    def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['002', '003', '004', '005']):
         super().__init__(json_path, metadata_path, base_audio_path)
         self.task_codes = task_codes
-        self.pad_size = pad_size
         self._build_samples()
         self._print_statistics()
 
@@ -272,7 +274,7 @@ class DDKFusionDataset(BaseAudioDataset):
         audios = []
         for task_code in self.task_codes:
             audio_path = sample[f'task_{task_code}_path']
-            audio = prepare_data(audio_path, pad_size=self.pad_size)
+            audio = prepare_data(audio_path)  # Whisper가 30초로 패딩 처리
             audios.append(audio)
 
         # 라벨
@@ -287,20 +289,19 @@ class DDKFusionDataset(BaseAudioDataset):
 class DDKSingleFileDataset(SingleFileDataset):
     """DDK 태스크(002-005) 단일 파일용 데이터셋"""
     def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['002', '003', '004', '005']):
-        super().__init__(json_path, metadata_path, base_audio_path, task_codes, pad_size=15)
+        super().__init__(json_path, metadata_path, base_audio_path, task_codes)
 
 
 class MPTSingleFileDataset(SingleFileDataset):
     """MPT 태스크(001, 007, 008) 단일 파일용 데이터셋"""
     def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['001', '007', '008']):
-        super().__init__(json_path, metadata_path, base_audio_path, task_codes, pad_size=15)
+        super().__init__(json_path, metadata_path, base_audio_path, task_codes)
 
 
 class ParagraphDataset(BaseAudioDataset):
     """문단읽기 태스크(006)용 데이터셋"""
-    def __init__(self, json_path, metadata_path, base_audio_path, pad_size=15):
+    def __init__(self, json_path, metadata_path, base_audio_path):
         super().__init__(json_path, metadata_path, base_audio_path)
-        self.pad_size = pad_size
         self._build_samples()
         self._print_statistics()
 
@@ -339,8 +340,8 @@ class ParagraphDataset(BaseAudioDataset):
         # 오디오 파일 경로 구성
         audio_path = os.path.join(self.base_audio_path, segment['wav_file'])
 
-        # 오디오 로드 및 전처리
-        audio = prepare_data(audio_path, pad_size=self.pad_size)
+        # 오디오 로드 및 전처리 (Whisper가 30초로 패딩 처리)
+        audio = prepare_data(audio_path)
 
         # 라벨
         label = torch.tensor(sample['severity'], dtype=torch.long)
@@ -350,9 +351,8 @@ class ParagraphDataset(BaseAudioDataset):
 
 class WordReadingDataset(BaseAudioDataset):
     """단어읽기 태스크(009)용 데이터셋"""
-    def __init__(self, json_path, metadata_path, base_audio_path, pad_size=15):
+    def __init__(self, json_path, metadata_path, base_audio_path):
         super().__init__(json_path, metadata_path, base_audio_path)
-        self.pad_size = pad_size
         self._build_samples()
         self._print_statistics()
 
@@ -391,8 +391,8 @@ class WordReadingDataset(BaseAudioDataset):
         # 오디오 파일 경로 구성
         audio_path = os.path.join(self.base_audio_path, window['wav_file'])
 
-        # 오디오 로드 및 전처리
-        audio = prepare_data(audio_path, pad_size=self.pad_size)
+        # 오디오 로드 및 전처리 (Whisper가 30초로 패딩 처리)
+        audio = prepare_data(audio_path)
 
         # 라벨
         label = torch.tensor(sample['severity'], dtype=torch.long)
@@ -403,7 +403,7 @@ class WordReadingDataset(BaseAudioDataset):
 class SpeakerLevelWordReadingDataset(SpeakerLevelDataset):
     """화자 단위 단어읽기 데이터셋 (Late Fusion용)"""
     def __init__(self, json_path, metadata_path, base_audio_path, max_windows=None):
-        super().__init__(json_path, metadata_path, base_audio_path, max_items=max_windows, pad_size=15)
+        super().__init__(json_path, metadata_path, base_audio_path, max_items=max_windows)
 
     def _build_samples(self):
         """화자별 윈도우 샘플 구성"""
@@ -425,7 +425,7 @@ class SpeakerLevelWordReadingDataset(SpeakerLevelDataset):
 class SpeakerLevelParagraphDataset(SpeakerLevelDataset):
     """화자 단위 문단읽기 데이터셋 (Late Fusion용)"""
     def __init__(self, json_path, metadata_path, base_audio_path, max_segments=None):
-        super().__init__(json_path, metadata_path, base_audio_path, max_items=max_segments, pad_size=15)
+        super().__init__(json_path, metadata_path, base_audio_path, max_items=max_segments)
 
     def _build_samples(self):
         """화자별 세그먼트 샘플 구성"""
@@ -584,21 +584,21 @@ class MultiTaskFusionDataset(Dataset):
         paragraph_audios = []
         for segment in sample['paragraph_segments']:
             audio_path = os.path.join(self.paragraph_segments_base, segment['wav_file'])
-            audio = prepare_data(audio_path, pad_size=15)
+            audio = prepare_data(audio_path)  # Whisper가 30초로 패딩 처리
             paragraph_audios.append(audio)
 
         # DDK 태스크 로드
         ddk_audios = []
         for task_code in self.ddk_task_codes:
             audio_path = sample[f'ddk_task_{task_code}_path']
-            audio = prepare_data(audio_path, pad_size=15)
+            audio = prepare_data(audio_path)  # Whisper가 30초로 패딩 처리
             ddk_audios.append(audio)
 
         # MPT 태스크 로드
         mpt_audios = []
         for task_code in self.mpt_task_codes:
             audio_path = sample[f'mpt_task_{task_code}_path']
-            audio = prepare_data(audio_path, pad_size=15)
+            audio = prepare_data(audio_path)  # Whisper가 30초로 패딩 처리
             mpt_audios.append(audio)
 
         # 라벨
@@ -615,10 +615,9 @@ class MultiTaskFusionDataset(Dataset):
 
 class MPTFusionDataset(BaseAudioDataset):
     """MPT 태스크(001, 007, 008) 융합용 데이터셋 - 화자별 모든 태스크 결합"""
-    def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['001', '007', '008'], pad_size=15):
+    def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['001', '007', '008']):
         super().__init__(json_path, metadata_path, base_audio_path)
         self.task_codes = task_codes
-        self.pad_size = pad_size
         self._build_samples()
         self._print_statistics()
 
@@ -669,7 +668,7 @@ class MPTFusionDataset(BaseAudioDataset):
         audios = []
         for task_code in self.task_codes:
             audio_path = sample[f'task_{task_code}_path']
-            audio = prepare_data(audio_path, pad_size=self.pad_size)
+            audio = prepare_data(audio_path)  # Whisper가 30초로 패딩 처리
             audios.append(audio)
 
         # 라벨
