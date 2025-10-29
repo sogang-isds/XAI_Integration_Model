@@ -2,7 +2,6 @@ from get_features import get_features, my_padding
 import torch
 import torchaudio
 from torch.utils.data import Dataset, DataLoader
-import pandas as pd
 import os
 import glob
 import json
@@ -33,50 +32,184 @@ def prepare_data(wav, pad_size = 15):
 
     return y
 
-class DDKDataset(Dataset):
-    def __init__(self, csv_path) :
-        """
-        csv_path   : CSV 파일 경로
-        label_col  : 라벨(타겟)로 사용할 컬럼명 (str)
-        ddk_path   : DDK 음성 파일들 경로
-        autumn_path: 가을문단 음성 파일들 경로
-        """
-        # CSV 로드
-        df = pd.read_csv(csv_path)
-        self.task_002_paths = df['002_path'].to_list()
-        self.task_003_paths = df['003_path'].to_list()
-        self.task_004_paths = df['004_path'].to_list()
-        self.task_005_paths = df['005_path'].to_list()
-        # self.labels = df['severity'].to_list()
-        # features, label 분리
 
-        self.y = df['severity'].values     # (N,)
+# ============================================================================
+# 베이스 데이터셋 클래스 계층 구조
+# ============================================================================
 
-        # torch 텐서로 변환 (float형, long형 등 선택)
-        # 보통 회귀라면 float, 분류라면 int/long
+class BaseAudioDataset(Dataset):
+    """
+    모든 오디오 데이터셋의 추상 베이스 클래스
+    공통 기능: JSON 로드, 메타데이터 처리, 통계 출력
+    """
+    def __init__(self, json_path, metadata_path, base_audio_path):
+        self.base_audio_path = base_audio_path
 
-        # 분류 예시: 라벨이 int인 경우 long으로 변환
-        # 회귀라면 float로 유지
-        self.y = torch.tensor(self.y, dtype=torch.long)
+        # JSON 데이터 로드
+        with open(json_path, 'r', encoding='utf-8') as f:
+            self.data = json.load(f)
 
+        # 메타데이터 로드
+        with open(metadata_path, 'r', encoding='utf-8') as f:
+            self.metadata = json.load(f)
+
+        # 데이터셋 타입 추출
+        self.dataset_type = self._get_dataset_type(json_path)
+
+        # 샘플 리스트 (서브클래스에서 채움)
+        self.samples = []
+
+    def _get_dataset_type(self, json_path):
+        """파일명에서 데이터셋 타입 추출"""
+        if "train" in json_path:
+            return "Training"
+        elif "valid" in json_path:
+            return "Validation"
+        elif "test" in json_path:
+            return "Test"
+        return "Unknown"
+
+    def _should_print(self):
+        """DDP 환경에서 rank 0에서만 출력"""
+        return int(os.environ.get('LOCAL_RANK', 0)) == 0
+
+    def _print_severity_distribution(self, severity_counts, unit="samples"):
+        """심각도 분포 출력"""
+        if not self._should_print():
+            return
+
+        severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
+        print(f"[{self.dataset_type} Dataset] Severity distribution:")
+        for severity_code, count in sorted(severity_counts.items()):
+            severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
+            print(f"  {severity_code}({severity_name}): {count} {unit}")
 
     def __len__(self):
-        return len(self.y)
+        return len(self.samples)
 
     def __getitem__(self, idx):
-        # idx 번째 샘플
+        raise NotImplementedError("Subclasses must implement __getitem__")
 
-        task_002_path = self.task_002_paths[idx]
-        task_003_path = self.task_003_paths[idx]
-        task_004_path = self.task_004_paths[idx]
-        task_005_path = self.task_005_paths[idx]
-        label = self.y[idx]
-        audio1 = prepare_data(task_002_path)
-        audio2 = prepare_data(task_003_path)
-        audio3 = prepare_data(task_004_path)
-        audio4 = prepare_data(task_005_path)
 
-        return audio1, audio2, audio3, audio4, label
+class SingleFileDataset(BaseAudioDataset):
+    """
+    단일 파일 단위 데이터셋 베이스 클래스
+    각 샘플이 하나의 오디오 파일을 반환
+    """
+    def __init__(self, json_path, metadata_path, base_audio_path, task_codes, pad_size=15):
+        super().__init__(json_path, metadata_path, base_audio_path)
+        self.task_codes = task_codes
+        self.pad_size = pad_size
+        self._build_samples()
+        self._print_statistics()
+
+    def _build_samples(self):
+        """샘플 리스트 구성 (서브클래스에서 오버라이드 가능)"""
+        for task_code in self.task_codes:
+            task_key = f"task_{task_code}"
+            if task_key in self.data.get('by_task', {}):
+                for file_info in self.data['by_task'][task_key]['files']:
+                    self.samples.append({
+                        'speaker_id': file_info['speaker_id'],
+                        'task_code': task_code,
+                        'wav': file_info['wav'],
+                        'severity': file_info['severity']
+                    })
+
+    def _print_statistics(self):
+        """데이터셋 통계 출력"""
+        if not self._should_print():
+            return
+
+        print(f"[{self.dataset_type} Dataset] Loaded {len(self.samples)} files from tasks: {', '.join(self.task_codes)}")
+
+        # 태스크별 분포
+        task_counts = {}
+        for sample in self.samples:
+            task_code = sample['task_code']
+            task_counts[task_code] = task_counts.get(task_code, 0) + 1
+
+        print(f"[{self.dataset_type} Dataset] Task distribution:")
+        for task_code, count in sorted(task_counts.items()):
+            print(f"  Task {task_code}: {count} files")
+
+        # 심각도 분포
+        severity_counts = {}
+        for sample in self.samples:
+            severity = sample['severity']
+            severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+        self._print_severity_distribution(severity_counts, "files")
+
+    def __getitem__(self, idx):
+        sample = self.samples[idx]
+
+        # 오디오 파일 경로 구성
+        audio_path = os.path.join(self.base_audio_path, sample['wav'])
+
+        # 오디오 로드 및 전처리
+        audio = prepare_data(audio_path, pad_size=self.pad_size)
+
+        # 라벨
+        label = torch.tensor(sample['severity'], dtype=torch.long)
+
+        return audio, label
+
+
+class SpeakerLevelDataset(BaseAudioDataset):
+    """
+    화자 단위 데이터셋 베이스 클래스
+    화자별로 여러 오디오 파일을 리스트로 반환
+    """
+    def __init__(self, json_path, metadata_path, base_audio_path, max_items=None, pad_size=15):
+        super().__init__(json_path, metadata_path, base_audio_path)
+        self.max_items = max_items
+        self.pad_size = pad_size
+        self._build_samples()
+        self._print_statistics()
+
+    def _build_samples(self):
+        """샘플 리스트 구성 (서브클래스에서 오버라이드)"""
+        raise NotImplementedError("Subclasses must implement _build_samples")
+
+    def _print_statistics(self):
+        """데이터셋 통계 출력"""
+        if not self._should_print():
+            return
+
+        total_items = sum(len(s['items']) for s in self.samples)
+        avg_items = total_items / len(self.samples) if len(self.samples) > 0 else 0
+
+        print(f"[{self.dataset_type} Dataset] Loaded {len(self.samples)} speakers with {total_items} total items")
+        print(f"[{self.dataset_type} Dataset] Average items per speaker: {avg_items:.2f}")
+        if self.max_items:
+            print(f"[{self.dataset_type} Dataset] Maximum items per speaker: {self.max_items}")
+
+        # 심각도 분포
+        severity_counts = {}
+        for sample in self.samples:
+            severity = sample['severity']
+            severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+        self._print_severity_distribution(severity_counts, "speakers")
+
+    def __getitem__(self, idx):
+        """화자별 여러 아이템 반환 (서브클래스에서 오버라이드 가능)"""
+        sample = self.samples[idx]
+
+        # 화자의 모든 아이템 로드
+        item_audios = []
+        for item in sample['items']:
+            audio_path = os.path.join(self.base_audio_path, item['wav_file'] if 'wav_file' in item else item['wav'])
+            audio = prepare_data(audio_path, pad_size=self.pad_size)
+            item_audios.append(audio)
+
+        # 라벨
+        label = torch.tensor(sample['severity'], dtype=torch.long)
+
+        # 세그먼트들을 리스트로 반환 (collate_fn에서 패딩 처리)
+        return item_audios, label, sample['speaker_id']
+
 
 
 class DDKFusionDataset(Dataset):
@@ -176,199 +309,29 @@ class DDKFusionDataset(Dataset):
         return combined_audio, label, sample['speaker_id']
 
 
-class DDKSingleFileDataset(Dataset):
+class DDKSingleFileDataset(SingleFileDataset):
+    """DDK 태스크(002-005) 단일 파일용 데이터셋"""
     def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['002', '003', '004', '005']):
-        """
-        DDK 태스크(002-005) 단일 파일용 데이터셋
-        json_path: complete_files JSON 파일 경로 (train/valid/test_complete_files_v1.9.2.json)
-        metadata_path: 화자 메타데이터 JSON 파일 경로
-        base_audio_path: 오디오 파일 베이스 경로
-        task_codes: 사용할 태스크 코드 리스트
-        """
-        # complete_files 데이터 로드
-        with open(json_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-
-        # 메타데이터 로드
-        with open(metadata_path, 'r', encoding='utf-8') as f:
-            self.metadata = json.load(f)
-
-        self.base_audio_path = base_audio_path
-        self.task_codes = task_codes
-
-        # 4개 DDK 태스크의 모든 파일을 수집
-        self.samples = []
-        for task_code in task_codes:
-            task_key = f"task_{task_code}"
-            if task_key in data['by_task']:
-                for file_info in data['by_task'][task_key]['files']:
-                    self.samples.append({
-                        'speaker_id': file_info['speaker_id'],
-                        'task_code': task_code,
-                        'wav': file_info['wav'],
-                        'severity': file_info['severity']
-                    })
-
-        # DDP 환경에서는 rank 0에서만 출력
-        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
-            # 데이터셋 종류 확인
-            dataset_type = "Unknown"
-            if "train" in json_path:
-                dataset_type = "Training"
-            elif "valid" in json_path:
-                dataset_type = "Validation"
-            elif "test" in json_path:
-                dataset_type = "Test"
-
-            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} files from DDK tasks (002-005)")
-
-            # 태스크별 분포 출력
-            task_counts = {}
-            for sample in self.samples:
-                task_code = sample['task_code']
-                task_counts[task_code] = task_counts.get(task_code, 0) + 1
-
-            print(f"[{dataset_type} Dataset] Task distribution:")
-            for task_code, count in sorted(task_counts.items()):
-                print(f"  Task {task_code}: {count} files")
-
-            # 심각도 분포 출력
-            severity_counts = {}
-            for sample in self.samples:
-                severity = sample['severity']
-                severity_counts[severity] = severity_counts.get(severity, 0) + 1
-
-            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
-            print(f"[{dataset_type} Dataset] Severity distribution:")
-            for severity_code, count in sorted(severity_counts.items()):
-                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
-                print(f"  {severity_code}({severity_name}): {count} files")
-
-    def __len__(self):
-        return len(self.samples)
-
-    def __getitem__(self, idx):
-        sample = self.samples[idx]
-
-        # 오디오 파일 경로 구성
-        audio_path = os.path.join(self.base_audio_path, sample['wav'])
-
-        # 오디오 로드 및 전처리
-        audio = prepare_data(audio_path, pad_size=15)
-
-        # 라벨
-        label = torch.tensor(sample['severity'], dtype=torch.long)
-
-        return audio, label
+        super().__init__(json_path, metadata_path, base_audio_path, task_codes, pad_size=15)
 
 
-class MPTSingleFileDataset(Dataset):
+class MPTSingleFileDataset(SingleFileDataset):
+    """MPT 태스크(001, 007, 008) 단일 파일용 데이터셋"""
     def __init__(self, json_path, metadata_path, base_audio_path, task_codes=['001', '007', '008']):
-        """
-        MPT 태스크(001, 007, 008) 단일 파일용 데이터셋
-        json_path: complete_files JSON 파일 경로 (train/valid/test_complete_files_v1.9.2.json)
-        metadata_path: 화자 메타데이터 JSON 파일 경로
-        base_audio_path: 오디오 파일 베이스 경로
-        task_codes: 사용할 태스크 코드 리스트
-        """
-        # complete_files 데이터 로드
-        with open(json_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-
-        # 메타데이터 로드
-        with open(metadata_path, 'r', encoding='utf-8') as f:
-            self.metadata = json.load(f)
-
-        self.base_audio_path = base_audio_path
-        self.task_codes = task_codes
-
-        # 3개 MPT 태스크의 모든 파일을 수집
-        self.samples = []
-        for task_code in task_codes:
-            task_key = f"task_{task_code}"
-            if task_key in data['by_task']:
-                for file_info in data['by_task'][task_key]['files']:
-                    self.samples.append({
-                        'speaker_id': file_info['speaker_id'],
-                        'task_code': task_code,
-                        'wav': file_info['wav'],
-                        'severity': file_info['severity']
-                    })
-
-        # DDP 환경에서는 rank 0에서만 출력
-        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
-            # 데이터셋 종류 확인
-            dataset_type = "Unknown"
-            if "train" in json_path:
-                dataset_type = "Training"
-            elif "valid" in json_path:
-                dataset_type = "Validation"
-            elif "test" in json_path:
-                dataset_type = "Test"
-
-            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} files from MPT tasks (001, 007, 008)")
-
-            # 태스크별 분포 출력
-            task_counts = {}
-            for sample in self.samples:
-                task_code = sample['task_code']
-                task_counts[task_code] = task_counts.get(task_code, 0) + 1
-
-            print(f"[{dataset_type} Dataset] Task distribution:")
-            for task_code, count in sorted(task_counts.items()):
-                print(f"  Task {task_code}: {count} files")
-
-            # 심각도 분포 출력
-            severity_counts = {}
-            for sample in self.samples:
-                severity = sample['severity']
-                severity_counts[severity] = severity_counts.get(severity, 0) + 1
-
-            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
-            print(f"[{dataset_type} Dataset] Severity distribution:")
-            for severity_code, count in sorted(severity_counts.items()):
-                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
-                print(f"  {severity_code}({severity_name}): {count} files")
-
-    def __len__(self):
-        return len(self.samples)
-
-    def __getitem__(self, idx):
-        sample = self.samples[idx]
-
-        # 오디오 파일 경로 구성
-        audio_path = os.path.join(self.base_audio_path, sample['wav'])
-
-        # 오디오 로드 및 전처리
-        audio = prepare_data(audio_path, pad_size=15)
-
-        # 라벨
-        label = torch.tensor(sample['severity'], dtype=torch.long)
-
-        return audio, label
+        super().__init__(json_path, metadata_path, base_audio_path, task_codes, pad_size=15)
 
 
-class ParagraphDataset(Dataset):
-    def __init__(self, json_path, metadata_path, base_audio_path):
-        """
-        문단읽기 태스크(006)용 데이터셋
-        json_path: 분할된 세그먼트 JSON 파일 경로
-        metadata_path: 화자 메타데이터 JSON 파일 경로
-        base_audio_path: 오디오 파일 베이스 경로
-        """
-        # 세그먼트 데이터 로드
-        with open(json_path, 'r', encoding='utf-8') as f:
-            self.segment_data = json.load(f)
+class ParagraphDataset(BaseAudioDataset):
+    """문단읽기 태스크(006)용 데이터셋"""
+    def __init__(self, json_path, metadata_path, base_audio_path, pad_size=15):
+        super().__init__(json_path, metadata_path, base_audio_path)
+        self.pad_size = pad_size
+        self._build_samples()
+        self._print_statistics()
 
-        # 메타데이터 로드
-        with open(metadata_path, 'r', encoding='utf-8') as f:
-            self.metadata = json.load(f)
-
-        self.base_audio_path = base_audio_path
-
-        # 모든 세그먼트 정보를 리스트로 변환
-        self.samples = []
-        for speaker_id, segments in self.segment_data['speaker'].items():
+    def _build_samples(self):
+        """세그먼트 기반 샘플 리스트 구성"""
+        for speaker_id, segments in self.data.get('speaker', {}).items():
             if speaker_id in self.metadata:
                 severity = self.metadata[speaker_id]['severity']
                 for segment in segments:
@@ -378,34 +341,21 @@ class ParagraphDataset(Dataset):
                         'severity': severity
                     })
 
-        # DDP 환경에서는 rank 0에서만 출력
-        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
-            # 데이터셋 종류 확인 (파일명에서 추출)
-            dataset_type = "Unknown"
-            if "train" in json_path:
-                dataset_type = "Training"
-            elif "valid" in json_path:
-                dataset_type = "Validation"
-            elif "test" in json_path:
-                dataset_type = "Test"
+    def _print_statistics(self):
+        """데이터셋 통계 출력"""
+        if not self._should_print():
+            return
 
-            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} segments from {len(self.segment_data['speaker'])} speakers")
+        num_speakers = len(set(s['speaker_id'] for s in self.samples))
+        print(f"[{self.dataset_type} Dataset] Loaded {len(self.samples)} segments from {num_speakers} speakers")
 
-            # 심각도 분포 출력
-            severity_counts = {}
-            for sample in self.samples:
-                severity = sample['severity']
-                severity_counts[severity] = severity_counts.get(severity, 0) + 1
+        # 심각도 분포
+        severity_counts = {}
+        for sample in self.samples:
+            severity = sample['severity']
+            severity_counts[severity] = severity_counts.get(severity, 0) + 1
 
-            # 심각도 라벨명과 함께 출력
-            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
-            print(f"[{dataset_type} Dataset] Severity distribution:")
-            for severity_code, count in sorted(severity_counts.items()):
-                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
-                print(f"  {severity_code}({severity_name}): {count} samples")
-
-    def __len__(self):
-        return len(self.samples)
+        self._print_severity_distribution(severity_counts, "samples")
 
     def __getitem__(self, idx):
         sample = self.samples[idx]
@@ -415,7 +365,7 @@ class ParagraphDataset(Dataset):
         audio_path = os.path.join(self.base_audio_path, segment['wav_file'])
 
         # 오디오 로드 및 전처리
-        audio = prepare_data(audio_path, pad_size=15)
+        audio = prepare_data(audio_path, pad_size=self.pad_size)
 
         # 라벨
         label = torch.tensor(sample['severity'], dtype=torch.long)
@@ -423,27 +373,17 @@ class ParagraphDataset(Dataset):
         return audio, label
 
 
-class WordReadingDataset(Dataset):
-    def __init__(self, json_path, metadata_path, base_audio_path):
-        """
-        단어읽기 태스크(009)용 데이터셋
-        json_path: 분할된 윈도우 JSON 파일 경로
-        metadata_path: 화자 메타데이터 JSON 파일 경로
-        base_audio_path: 오디오 파일 베이스 경로
-        """
-        # 윈도우 데이터 로드
-        with open(json_path, 'r', encoding='utf-8') as f:
-            self.window_data = json.load(f)
+class WordReadingDataset(BaseAudioDataset):
+    """단어읽기 태스크(009)용 데이터셋"""
+    def __init__(self, json_path, metadata_path, base_audio_path, pad_size=15):
+        super().__init__(json_path, metadata_path, base_audio_path)
+        self.pad_size = pad_size
+        self._build_samples()
+        self._print_statistics()
 
-        # 메타데이터 로드
-        with open(metadata_path, 'r', encoding='utf-8') as f:
-            self.metadata = json.load(f)
-
-        self.base_audio_path = base_audio_path
-
-        # 모든 윈도우 정보를 리스트로 변환
-        self.samples = []
-        for speaker_id, windows in self.window_data['speaker'].items():
+    def _build_samples(self):
+        """윈도우 기반 샘플 리스트 구성"""
+        for speaker_id, windows in self.data.get('speaker', {}).items():
             if speaker_id in self.metadata:
                 severity = self.metadata[speaker_id]['severity']
                 for window in windows:
@@ -453,34 +393,21 @@ class WordReadingDataset(Dataset):
                         'severity': severity
                     })
 
-        # DDP 환경에서는 rank 0에서만 출력
-        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
-            # 데이터셋 종류 확인 (파일명에서 추출)
-            dataset_type = "Unknown"
-            if "train" in json_path:
-                dataset_type = "Training"
-            elif "valid" in json_path:
-                dataset_type = "Validation"
-            elif "test" in json_path:
-                dataset_type = "Test"
+    def _print_statistics(self):
+        """데이터셋 통계 출력"""
+        if not self._should_print():
+            return
 
-            print(f"[{dataset_type} Dataset] Loaded {len(self.samples)} windows from {len(self.window_data['speaker'])} speakers")
+        num_speakers = len(set(s['speaker_id'] for s in self.samples))
+        print(f"[{self.dataset_type} Dataset] Loaded {len(self.samples)} windows from {num_speakers} speakers")
 
-            # 심각도 분포 출력
-            severity_counts = {}
-            for sample in self.samples:
-                severity = sample['severity']
-                severity_counts[severity] = severity_counts.get(severity, 0) + 1
+        # 심각도 분포
+        severity_counts = {}
+        for sample in self.samples:
+            severity = sample['severity']
+            severity_counts[severity] = severity_counts.get(severity, 0) + 1
 
-            # 심각도 라벨명과 함께 출력
-            severity_labels = {0: "NORMAL", 1: "MILD-MODERATE", 2: "SEVERE"}
-            print(f"[{dataset_type} Dataset] Severity distribution:")
-            for severity_code, count in sorted(severity_counts.items()):
-                severity_name = severity_labels.get(severity_code, f"Unknown({severity_code})")
-                print(f"  {severity_code}({severity_name}): {count} samples")
-
-    def __len__(self):
-        return len(self.samples)
+        self._print_severity_distribution(severity_counts, "samples")
 
     def __getitem__(self, idx):
         sample = self.samples[idx]
@@ -490,7 +417,7 @@ class WordReadingDataset(Dataset):
         audio_path = os.path.join(self.base_audio_path, window['wav_file'])
 
         # 오디오 로드 및 전처리
-        audio = prepare_data(audio_path, pad_size=15)
+        audio = prepare_data(audio_path, pad_size=self.pad_size)
 
         # 라벨
         label = torch.tensor(sample['severity'], dtype=torch.long)
