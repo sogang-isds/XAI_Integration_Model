@@ -3,43 +3,17 @@ from common import APP_ROOT
 # from vad_model import VADModel
 # from ddk.features import DDK
 # from loguru import logging
+import os
+from math import ceil, isnan
+from argparse import Namespace
+
 import torch
 import torchaudio
 import librosa
-
-import numpy as np
-from math import ceil, isnan
-from argparse import Namespace
-import os
-
-import torch
-import librosa
-
-import torch
 import numpy as np
 
-def prepare_data(wav):
-    """
-    First time setup of the dataset
-    """
-
-    y, sr = torchaudio.load(wav)  # type:ignore
-    
-    if sr != 16000:
-        y = torchaudio.functional.resample(y, orig_freq=sr, new_freq=16000)
-    
-    y = y.mean(0)
-    if len(y.shape) != 1:
-        y = y.squeeze(0)
-        
-    pad_size = int(16000*0.75)
-    padding = torch.zeros((pad_size))
-    
-    y = torch.concat([padding, y])
-
-    return y
-
-
+# prepare_data 함수는 dataset.py에 통합되었습니다.
+# dataset.py의 prepare_data(wav, pad_size=15)를 사용하세요.
 
 def my_padding(y, pad_size):
     if pad_size != int(pad_size):
