@@ -115,6 +115,82 @@ python examples/03_file_inference.py \
 
 ---
 
+### [evaluate_test_set.py](evaluate_test_set.py) 📊 신규
+**테스트 데이터셋 전체에 대한 모델 성능 평가**
+
+슬라이딩 윈도우 세그먼테이션을 적용한 추론으로 전체 테스트 세트 성능을 평가합니다.
+
+#### 주요 기능
+- 테스트 세트 전체 화자에 대한 자동 추론
+- 성능 지표 계산: **Macro Accuracy**, **Micro Accuracy** (필수)
+- 추가 지표: Precision, Recall, F1-Score (Macro/Weighted)
+- Confusion Matrix 및 클래스별 성능
+- 결과 JSON 저장 기능
+
+#### 사용법
+
+```bash
+# 기본 평가 (결과 출력만)
+python examples/evaluate_test_set.py \
+  --ckpt_path checkpoints/best_model.ckpt
+
+# 결과 저장
+python examples/evaluate_test_set.py \
+  --ckpt_path checkpoints/best_model.ckpt \
+  --save_results \
+  --output_path evaluation_results/test_set_results.json
+
+# 또는 스크립트 사용
+bash examples/run_evaluation.sh
+```
+
+#### 출력 예시
+
+```
+======================================================================
+테스트 세트 성능 평가 결과
+======================================================================
+
+📊 전체 성능 지표:
+  Micro Accuracy:    0.8500
+  Macro Accuracy:    0.8333
+  Precision (Macro): 0.8421
+  Recall (Macro):    0.8333
+  F1-Score (Macro):  0.8298
+
+📈 클래스별 성능:
+
+  NORMAL:
+    Accuracy:  0.9000
+    Precision: 0.9474
+    Recall:    0.9000
+    F1-Score:  0.9231
+    Support:   20
+
+  MILD-MODERATE:
+    Accuracy:  0.8000
+    Precision: 0.8000
+    Recall:    0.8000
+    F1-Score:  0.8000
+    Support:   15
+
+  SEVERE:
+    Accuracy:  0.8000
+    Precision: 0.7778
+    Recall:    0.8000
+    F1-Score:  0.7778
+    Support:   10
+
+🔢 Confusion Matrix:
+                    Predicted
+                NORMAL  MILD-MOD  SEVERE
+  Actual NORMAL      18         2       0
+  Actual MILD-MOD     2        12       1
+  Actual SEVERE       1         1       8
+```
+
+---
+
 ### [create_config.py](create_config.py) 🛠️
 JSON 설정 파일 생성 헬퍼 스크립트
 
@@ -187,9 +263,13 @@ examples/
 ├── README.md                    # 이 파일
 ├── 01_basic_training.py         # 학습 예제
 ├── 02_inference.py              # 테스트 데이터셋 평가 예제
-├── 03_file_inference.py         # 파일 입력 추론 예제 (신규)
-├── create_config.py             # JSON 설정 파일 생성 스크립트 (신규)
-├── run_inference_example.sh     # 자동 실행 스크립트 (신규)
+├── 03_file_inference.py         # 파일 입력 추론 예제
+├── evaluate_test_set.py         # 테스트 세트 전체 성능 평가 (신규)
+├── audio_utils.py               # 오디오 처리 유틸리티 (신규)
+├── create_config.py             # JSON 설정 파일 생성 스크립트
+├── run_inference_example.sh     # 추론 예제 자동 실행 스크립트
+├── run_evaluation.sh            # 성능 평가 실행 스크립트 (신규)
+├── run_single_inference.sh      # 단일 화자 추론 스크립트 (신규)
 ├── config_single.json           # 단일 화자 설정 예제 (생성됨)
 └── config_batch.json            # 배치 설정 예제 (생성됨)
 ```
