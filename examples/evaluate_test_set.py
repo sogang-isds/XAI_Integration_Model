@@ -2,7 +2,7 @@
 """
 테스트 세트 전체 성능 평가 스크립트
 
-03_file_inference.py의 추론 로직을 사용하여 전체 테스트 데이터셋에 대한
+03_file_inference.py의 추론 로직을 직접 재사용하여 전체 테스트 데이터셋에 대한
 모델 성능을 평가합니다.
 
 사용법:
@@ -16,6 +16,9 @@ from pathlib import Path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+# examples 디렉토리도 추가 (03_file_inference import를 위해)
+sys.path.insert(0, str(project_root / "examples"))
+
 import torch
 import json
 from argparse import ArgumentParser
@@ -27,8 +30,19 @@ import numpy as np
 from tqdm import tqdm
 
 from training.multi_task_fusion.whisper_multitask_shared_encoder import MultiTaskAllTasksSpeakerFusionModel
-from dataset import prepare_data
-from audio_utils import segment_audio_with_sliding_window
+
+# 03_file_inference.py의 함수들을 직접 import (importlib 사용)
+import importlib.util
+spec = importlib.util.spec_from_file_location(
+    "file_inference_03",
+    project_root / "examples" / "03_file_inference.py"
+)
+file_inference_module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(file_inference_module)
+
+# 함수 가져오기
+load_audio_files = file_inference_module.load_audio_files
+predict_speaker = file_inference_module.predict_speaker
 
 
 # 태스크 매핑
@@ -52,7 +66,7 @@ def load_test_metadata(data_root: Path):
     테스트 데이터셋 메타데이터 로드
 
     Returns:
-        화자별로 정리된 딕셔너리 {speaker_id: {'severity': ..., 'files': {...}}}
+        화자별로 정리된 딕셔너리 {speaker_id: {'severity': ..., 'tasks': {...}}}
     """
     metadata_path = data_root / "split/complete_files/test_complete_files_v1.9.2.json"
 
@@ -70,159 +84,20 @@ def load_test_metadata(data_root: Path):
 
             if speaker_id not in speakers:
                 speakers[speaker_id] = {
+                    'speaker_id': speaker_id,
                     'severity': file_info['severity'],
                     'severity_label': file_info['severity_label'],
                     'gender': file_info['gender'],
                     'gender_label': file_info['gender_label'],
                     'age': file_info['age'],
-                    'files': {}
+                    'tasks': {}  # 03_file_inference.py와 동일한 구조
                 }
 
             # 파일 경로 저장 (절대 경로)
             wav_path = data_root / file_info['wav']
-            speakers[speaker_id]['files'][task_name] = str(wav_path)
+            speakers[speaker_id]['tasks'][task_name] = str(wav_path)
 
     return speakers
-
-
-def load_audio_files(tasks):
-    """
-    오디오 파일 로드 및 세그먼테이션 (03_file_inference.py와 동일)
-
-    Args:
-        tasks: 태스크별 파일 경로 딕셔너리
-
-    Returns:
-        세그먼트/윈도우 딕셔너리
-    """
-    # === Paragraph Reading (Task 006) ===
-    paragraph_path = tasks['paragraph']
-    paragraph_audio = prepare_data(paragraph_path, pad_size=None)
-
-    paragraph_segments_audio = segment_audio_with_sliding_window(
-        paragraph_audio,
-        window_size=30.0,
-        overlap=0.0,
-        use_silence_detection=True,
-        silence_thresh=-40,
-        min_silence_len=300,
-        snap_range=5.0
-    )
-
-    # === Word Reading (Task 009) ===
-    word_path = tasks['word']
-    word_audio = prepare_data(word_path, pad_size=None)
-
-    word_windows_audio = segment_audio_with_sliding_window(
-        word_audio,
-        window_size=20.0,
-        overlap=0.5,
-        use_silence_detection=True,
-        silence_thresh=-40,
-        min_silence_len=300,
-        snap_range=5.0
-    )
-
-    # === DDK Tasks (002-005) ===
-    ddk_tasks = ['ddk_puh', 'ddk_tuh', 'ddk_kuh', 'ddk_pataka']
-    ddk_audios = []
-
-    for task_key in ddk_tasks:
-        if task_key in tasks and tasks[task_key]:
-            file_path = Path(tasks[task_key])
-            if file_path.exists():
-                audio = prepare_data(str(file_path), pad_size=None)
-                ddk_audios.append(audio)
-            else:
-                ddk_audios.append(torch.zeros(16000 * 15))
-        else:
-            ddk_audios.append(torch.zeros(16000 * 15))
-
-    while len(ddk_audios) < 4:
-        ddk_audios.append(torch.zeros(16000 * 15))
-
-    ddk_audios_batch = torch.stack([
-        torch.nn.functional.pad(audio, (0, max(0, 16000*15 - len(audio))))[:16000*15]
-        for audio in ddk_audios[:4]
-    ])
-
-    # === MPT Tasks (001, 007, 008) ===
-    mpt_tasks = ['mpt_ah', 'mpt_ee', 'mpt_oo']
-    mpt_audios = []
-
-    for task_key in mpt_tasks:
-        if task_key in tasks and tasks[task_key]:
-            file_path = Path(tasks[task_key])
-            if file_path.exists():
-                audio = prepare_data(str(file_path), pad_size=None)
-                mpt_audios.append(audio)
-            else:
-                mpt_audios.append(torch.zeros(16000 * 15))
-        else:
-            mpt_audios.append(torch.zeros(16000 * 15))
-
-    while len(mpt_audios) < 3:
-        mpt_audios.append(torch.zeros(16000 * 15))
-
-    mpt_audios_batch = torch.stack([
-        torch.nn.functional.pad(audio, (0, max(0, 16000*15 - len(audio))))[:16000*15]
-        for audio in mpt_audios[:3]
-    ])
-
-    return {
-        'paragraph_segments': paragraph_segments_audio,
-        'word_windows': word_windows_audio,
-        'ddk_audios': ddk_audios_batch,
-        'mpt_audios': mpt_audios_batch
-    }
-
-
-def predict_speaker(model, speaker_data):
-    """
-    단일 화자 추론
-
-    Args:
-        model: 로드된 모델
-        speaker_data: 화자 데이터 (severity, files 포함)
-
-    Returns:
-        예측 결과 딕셔너리
-    """
-    tasks = speaker_data['files']
-
-    # 오디오 파일 로드
-    audio_data = load_audio_files(tasks)
-
-    # 텐서로 변환 및 GPU로 이동
-    device = model.device
-
-    paragraph_audios_list = torch.stack(audio_data['paragraph_segments']).unsqueeze(0).to(device)
-    word_audios_list = torch.stack(audio_data['word_windows']).unsqueeze(0).to(device)
-    ddk_audios_batch = audio_data['ddk_audios'].unsqueeze(0).to(device)
-    mpt_audios_batch = audio_data['mpt_audios'].unsqueeze(0).to(device)
-
-    paragraph_lengths = torch.tensor([len(audio_data['paragraph_segments'])], device=device)
-    word_lengths = torch.tensor([len(audio_data['word_windows'])], device=device)
-
-    # 추론 수행
-    with torch.no_grad():
-        logits = model(
-            paragraph_audios_list,
-            paragraph_lengths,
-            word_audios_list,
-            word_lengths,
-            ddk_audios_batch,
-            mpt_audios_batch
-        )
-
-        probabilities = torch.softmax(logits, dim=-1)
-        prediction = torch.argmax(probabilities, dim=-1)
-
-    return {
-        'prediction': prediction.item(),
-        'probabilities': probabilities[0].cpu().numpy(),
-        'ground_truth': speaker_data['severity']
-    }
 
 
 def calculate_metrics(y_true, y_pred, y_probs):
@@ -329,6 +204,7 @@ def main(args):
     print("="*70)
     print(f"체크포인트: {args.ckpt_path}")
     print(f"데이터 경로: {args.data_root}")
+    print(f"\n⚙️  03_file_inference.py의 추론 로직 사용")
 
     # 데이터 경로
     data_root = Path(args.data_root)
@@ -365,7 +241,7 @@ def main(args):
 
     # 추론 수행
     print("\n" + "="*70)
-    print("추론 수행 중...")
+    print("추론 수행 중 (03_file_inference.py 로직 사용)")
     print("="*70)
 
     y_true = []
@@ -373,23 +249,40 @@ def main(args):
     y_probs = []
     results = []
 
+    # tqdm으로 진행상황 표시 (상세 출력 억제)
     for speaker_id, speaker_data in tqdm(speakers.items(), desc="화자별 추론"):
         try:
-            result = predict_speaker(model, speaker_data)
+            # 03_file_inference.py의 predict_speaker 함수 직접 사용
+            # 출력을 억제하기 위해 임시로 stdout 리다이렉트
+            import io
+            import contextlib
 
-            y_true.append(result['ground_truth'])
+            f = io.StringIO()
+            with contextlib.redirect_stdout(f):
+                result = predict_speaker(model, speaker_data)
+
+            # Ground truth 추가
+            ground_truth = speaker_data['severity']
+
+            y_true.append(ground_truth)
             y_pred.append(result['prediction'])
-            y_probs.append(result['probabilities'])
+            y_probs.append([
+                result['probabilities']['NORMAL'],
+                result['probabilities']['MILD-MODERATE'],
+                result['probabilities']['SEVERE']
+            ])
 
             results.append({
                 'speaker_id': speaker_id,
-                'ground_truth': result['ground_truth'],
+                'ground_truth': ground_truth,
                 'prediction': result['prediction'],
                 'probabilities': result['probabilities']
             })
 
         except Exception as e:
             print(f"\n⚠️  화자 {speaker_id} 추론 실패: {e}")
+            import traceback
+            traceback.print_exc()
             continue
 
     # NumPy 배열로 변환
@@ -435,10 +328,7 @@ def main(args):
                     'ground_truth_label': SEVERITY_MAP[res['ground_truth']],
                     'prediction': int(res['prediction']),
                     'prediction_label': SEVERITY_MAP[res['prediction']],
-                    'probabilities': {
-                        SEVERITY_MAP[i]: float(res['probabilities'][i])
-                        for i in range(3)
-                    }
+                    'probabilities': res['probabilities']
                 }
                 for res in results
             ]
@@ -453,7 +343,7 @@ def main(args):
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description="테스트 세트 전체 성능 평가")
+    parser = ArgumentParser(description="테스트 세트 전체 성능 평가 (03_file_inference.py 로직 재사용)")
     parser.add_argument(
         '--ckpt_path',
         type=str,

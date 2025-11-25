@@ -118,14 +118,16 @@ python examples/03_file_inference.py \
 ### [evaluate_test_set.py](evaluate_test_set.py) 📊 신규
 **테스트 데이터셋 전체에 대한 모델 성능 평가**
 
-슬라이딩 윈도우 세그먼테이션을 적용한 추론으로 전체 테스트 세트 성능을 평가합니다.
+**03_file_inference.py의 추론 로직을 직접 재사용**하여 전체 테스트 세트 성능을 평가합니다.
+기존 테스트 과정과 동일한 성능을 보임을 확인하기 위한 스크립트입니다.
 
 #### 주요 기능
-- 테스트 세트 전체 화자에 대한 자동 추론
-- 성능 지표 계산: **Macro Accuracy**, **Micro Accuracy** (필수)
-- 추가 지표: Precision, Recall, F1-Score (Macro/Weighted)
-- Confusion Matrix 및 클래스별 성능
-- 결과 JSON 저장 기능
+- ✅ **03_file_inference.py 코드 재사용**: `load_audio_files()`, `predict_speaker()` 함수 직접 import
+- ✅ 테스트 세트 전체 화자에 대한 자동 추론
+- ✅ 성능 지표 계산: **Macro Accuracy**, **Micro Accuracy** (필수)
+- ✅ 추가 지표: Precision, Recall, F1-Score (Macro/Weighted)
+- ✅ Confusion Matrix 및 클래스별 성능
+- ✅ 결과 JSON 저장 기능
 
 #### 사용법
 
