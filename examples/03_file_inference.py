@@ -56,7 +56,7 @@ from audio_utils import segment_audio_with_sliding_window
 # 태스크 매핑
 TASK_KEYS = {
     'paragraph': '006',   # 문단 읽기 (필수)
-    'word': '009',        # 단어 읽기 (필수)
+    'word': '009',        # 단어 읽기 (선택)
     'ddk_puh': '002',     # DDK 퍼
     'ddk_tuh': '003',     # DDK 터
     'ddk_kuh': '004',     # DDK 커
@@ -66,7 +66,7 @@ TASK_KEYS = {
     'mpt_oo': '008',      # MPT 우
 }
 
-REQUIRED_TASKS = ['paragraph', 'word']
+REQUIRED_TASKS = ['paragraph']  # 최소 구성: paragraph만 필수
 
 
 def validate_config(config):
@@ -141,24 +141,30 @@ def load_audio_files(tasks, model):
     print(f"    윈도우 수: {len(paragraph_segments_audio)}")
 
     # === Word Reading (Task 009) ===
-    word_path = tasks['word']
-    print(f"  - 단어 읽기: {Path(word_path).name}")
+    if 'word' in tasks and tasks['word']:
+        word_path = tasks['word']
+        print(f"  - 단어 읽기: {Path(word_path).name}")
 
-    # Raw audio 로드
-    word_audio = prepare_data(word_path, pad_size=None)
+        # Raw audio 로드
+        word_audio = prepare_data(word_path, pad_size=None)
 
-    # 슬라이딩 윈도우 세그먼테이션 (20초, 50% 오버랩, 무음 감지)
-    word_windows_audio = segment_audio_with_sliding_window(
-        word_audio,
-        window_size=20.0,
-        overlap=0.5,
-        use_silence_detection=True,
-        silence_thresh=-40,
-        min_silence_len=300,
-        snap_range=5.0
-    )
+        # 슬라이딩 윈도우 세그먼테이션 (20초, 50% 오버랩, 무음 감지)
+        word_windows_audio = segment_audio_with_sliding_window(
+            word_audio,
+            window_size=20.0,
+            overlap=0.5,
+            use_silence_detection=True,
+            silence_thresh=-40,
+            min_silence_len=300,
+            snap_range=5.0
+        )
 
-    print(f"    윈도우 수: {len(word_windows_audio)}")
+        print(f"    윈도우 수: {len(word_windows_audio)}")
+    else:
+        # word 태스크 없음 - 더미 윈도우 1개 생성 (20초 = 320000 samples)
+        print(f"  - 단어 읽기: 없음 (0으로 채움)")
+        word_windows_audio = [torch.zeros(320000)]
+        print(f"    윈도우 수: {len(word_windows_audio)}")
 
     # === DDK Tasks (002-005) ===
     print("  - DDK 태스크:")

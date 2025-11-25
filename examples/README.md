@@ -72,8 +72,7 @@ python examples/02_inference.py --ckpt_path checkpoints/best_model.ckpt --mode a
 {
   "speaker_id": "NEW_PATIENT",
   "tasks": {
-    "paragraph": "/path/to/paragraph.wav",
-    "word": "/path/to/word.wav"
+    "paragraph": "/path/to/paragraph.wav"
   }
 }
 ```
@@ -99,7 +98,7 @@ python examples/02_inference.py --ckpt_path checkpoints/best_model.ckpt --mode a
 | 키 | 태스크 코드 | 설명 | 필수 여부 |
 |----|------------|------|-----------|
 | `paragraph` | 006 | 문단 읽기 | ✅ 필수 |
-| `word` | 009 | 단어 읽기 | ✅ 필수 |
+| `word` | 009 | 단어 읽기 | ⚪ 선택 |
 | `ddk_puh` | 002 | DDK 퍼 | ⚪ 선택 |
 | `ddk_tuh` | 003 | DDK 터 | ⚪ 선택 |
 | `ddk_kuh` | 004 | DDK 커 | ⚪ 선택 |
@@ -111,7 +110,7 @@ python examples/02_inference.py --ckpt_path checkpoints/best_model.ckpt --mode a
 > **참고:**
 > - **선택 태스크가 누락된 경우**: 해당 태스크는 0으로 채워집니다
 > - **metadata 필드는 선택 사항**: 레이블 정보 없이도 추론 가능 (새로운 환자 데이터 분석 시 유용)
-> - **최소 필수 구성**: `speaker_id`, `tasks.paragraph`, `tasks.word`만 있으면 추론 가능
+> - **최소 필수 구성**: `speaker_id`, `tasks.paragraph`만 있으면 추론 가능
 
 #### 사용법
 
