@@ -30,12 +30,25 @@ FILE_MAPPINGS = {
     "common.py": "src/common.py",
     "get_features.py": "src/get_features.py",
 
+    # 예제 파일들
+    "examples/01_basic_training.py": "examples/01_basic_training.py",
+    "examples/02_inference.py": "examples/02_inference.py",
+    "examples/03_file_inference.py": "examples/03_file_inference.py",
+    "examples/prepare_sample_data.py": "examples/prepare_sample_data.py",
+    "examples/run_file_inference_example.sh": "examples/run_file_inference_example.sh",
+    "examples/README.md": "examples/README.md",
+
     # 설정
     "pyproject.toml": "pyproject.toml",
 }
 
 # Import 경로 변환 규칙
 IMPORT_REPLACEMENTS = [
+    # 모델 import 변환
+    (r'^from training\.multi_task_fusion\.whisper_multitask_shared_encoder import',
+     'from src.models.multitask_shared_encoder import'),
+
+    # 공통 모듈 import 변환
     (r'^from dataset import', 'from src.dataset import'),
     (r'^from model_components import', 'from src.model_components import'),
     (r'^from training_utils import', 'from src.training_utils import'),
