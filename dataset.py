@@ -208,7 +208,7 @@ class SpeakerLevelDataset(BaseAudioDataset):
         item_audios = []
         for item in sample['items']:
             audio_path = os.path.join(self.base_audio_path, item['wav_file'] if 'wav_file' in item else item['wav'])
-            audio = prepare_data(audio_path)  # Whisper가 30초로 패딩 처리
+            audio = prepare_data(audio_path, pad_size=30)  # 모든 세그먼트를 30초로 패딩
             item_audios.append(audio)
 
         # 라벨
