@@ -1,0 +1,44 @@
+{
+  "speakers": [
+    {
+      "speaker_id": "SPK013",
+      "tasks": {
+        "mpt_ah": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_001_1.wav",
+        "ddk_puh": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_002_1.wav",
+        "ddk_tuh": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_003_1.wav",
+        "ddk_kuh": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_004_1.wav",
+        "ddk_pataka": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_005_1.wav",
+        "paragraph": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_006_1.wav",
+        "mpt_ee": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_007_1.wav",
+        "mpt_oo": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_008_1.wav",
+        "word": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_009_1.wav"
+      },
+      "metadata": {
+        "severity": 0,
+        "severity_label": "정상",
+        "gender_label": "여성",
+        "age": 53
+      }
+    },
+    {
+      "speaker_id": "SPK014",
+      "tasks": {
+        "mpt_ah": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_001_1.wav",
+        "ddk_puh": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_002_1.wav",
+        "ddk_tuh": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_003_1.wav",
+        "ddk_kuh": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_004_1.wav",
+        "ddk_pataka": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_005_1.wav",
+        "paragraph": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_006_1.wav",
+        "mpt_ee": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_007_1.wav",
+        "mpt_oo": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_008_1.wav",
+        "word": "${AUDIO_DATA_HOME}/wav/SPK014_1/SPK014_009_1.wav"
+      },
+      "metadata": {
+        "severity": 0,
+        "severity_label": "정상",
+        "gender_label": "여성",
+        "age": 55
+      }
+    }
+  ]
+}

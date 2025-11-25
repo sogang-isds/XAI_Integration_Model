@@ -34,8 +34,9 @@ FILE_MAPPINGS = {
     "examples/01_basic_training.py": "examples/01_basic_training.py",
     "examples/02_inference.py": "examples/02_inference.py",
     "examples/03_file_inference.py": "examples/03_file_inference.py",
-    "examples/prepare_sample_data.py": "examples/prepare_sample_data.py",
-    "examples/run_file_inference_example.sh": "examples/run_file_inference_example.sh",
+    "examples/audio_utils.py": "examples/audio_utils.py",
+    "examples/create_config.py": "examples/create_config.py",
+    "examples/run_inference_example.sh": "examples/run_inference_example.sh",
     "examples/README.md": "examples/README.md",
 
     # 설정
