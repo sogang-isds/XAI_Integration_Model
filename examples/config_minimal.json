@@ -1,0 +1,7 @@
+{
+  "speaker_id": "TEST_SPEAKER",
+  "tasks": {
+    "paragraph": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_006_1.wav",
+    "word": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_009_1.wav"
+  }
+}

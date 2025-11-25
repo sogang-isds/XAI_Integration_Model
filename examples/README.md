@@ -43,7 +43,7 @@ python examples/02_inference.py --ckpt_path checkpoints/best_model.ckpt --mode a
 
 #### JSON 설정 파일 형식
 
-**단일 화자:**
+**단일 화자 (전체):**
 ```json
 {
   "speaker_id": "SPK013",
@@ -58,11 +58,22 @@ python examples/02_inference.py --ckpt_path checkpoints/best_model.ckpt --mode a
     "mpt_ee": "/path/to/mpt_ee.wav",            // 선택
     "mpt_oo": "/path/to/mpt_oo.wav"             // 선택
   },
-  "metadata": {
+  "metadata": {                                  // 선택 (추론에 불필요)
     "severity": 0,
     "severity_label": "정상",
     "gender_label": "여성",
     "age": 53
+  }
+}
+```
+
+**단일 화자 (최소 구성 - 레이블 없음):**
+```json
+{
+  "speaker_id": "NEW_PATIENT",
+  "tasks": {
+    "paragraph": "/path/to/paragraph.wav",
+    "word": "/path/to/word.wav"
   }
 }
 ```
@@ -97,7 +108,10 @@ python examples/02_inference.py --ckpt_path checkpoints/best_model.ckpt --mode a
 | `mpt_ee` | 007 | MPT 이 | ⚪ 선택 |
 | `mpt_oo` | 008 | MPT 우 | ⚪ 선택 |
 
-> **참고:** 선택 태스크가 누락된 경우 해당 태스크는 0으로 채워집니다.
+> **참고:**
+> - **선택 태스크가 누락된 경우**: 해당 태스크는 0으로 채워집니다
+> - **metadata 필드는 선택 사항**: 레이블 정보 없이도 추론 가능 (새로운 환자 데이터 분석 시 유용)
+> - **최소 필수 구성**: `speaker_id`, `tasks.paragraph`, `tasks.word`만 있으면 추론 가능
 
 #### 사용법
 
@@ -272,8 +286,10 @@ examples/
 ├── run_inference_example.sh     # 추론 예제 자동 실행 스크립트
 ├── run_evaluation.sh            # 성능 평가 실행 스크립트 (신규)
 ├── run_single_inference.sh      # 단일 화자 추론 스크립트 (신규)
-├── config_single.json           # 단일 화자 설정 예제 (생성됨)
-└── config_batch.json            # 배치 설정 예제 (생성됨)
+├── config_single.json           # 단일 화자 설정 (전체 태스크 + 메타데이터)
+├── config_batch.json            # 배치 설정 예제
+├── config_no_label.json         # 레이블 없는 설정 예제 (신규)
+└── config_minimal.json          # 최소 구성 설정 예제 (신규)
 ```
 
 ---
