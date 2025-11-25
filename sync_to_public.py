@@ -103,6 +103,13 @@ def transform_markdown_file(content: str) -> str:
     return content
 
 
+def transform_json_file(content: str) -> str:
+    """JSON 파일의 경로 변환"""
+    for pattern, replacement in PATH_REPLACEMENTS:
+        content = re.sub(pattern, replacement, content)
+    return content
+
+
 def generate_requirements_txt() -> str:
     """pyproject.toml에서 requirements.txt 생성"""
     pyproject_path = MAIN_REPO / "pyproject.toml"
@@ -214,6 +221,8 @@ def sync_files():
             content = transform_python_file(content)
         elif src_path.suffix == '.md':
             content = transform_markdown_file(content)
+        elif src_path.suffix == '.json':
+            content = transform_json_file(content)
 
         # 파일 쓰기
         dst_path.parent.mkdir(parents=True, exist_ok=True)

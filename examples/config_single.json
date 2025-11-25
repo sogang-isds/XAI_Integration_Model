@@ -1,15 +1,15 @@
 {
   "speaker_id": "SPK013",
   "tasks": {
-    "paragraph": "./data/v1.9.2/wav/SPK013_1/SPK013_006_1.wav",
-    "word": "./data/v1.9.2/wav/SPK013_1/SPK013_009_1.wav",
-    "mpt_ah": "./data/v1.9.2/wav/SPK013_1/SPK013_001_1.wav",
-    "ddk_puh": "./data/v1.9.2/wav/SPK013_1/SPK013_002_1.wav",
-    "ddk_tuh": "./data/v1.9.2/wav/SPK013_1/SPK013_003_1.wav",
-    "ddk_kuh": "./data/v1.9.2/wav/SPK013_1/SPK013_004_1.wav",
-    "ddk_pataka": "./data/v1.9.2/wav/SPK013_1/SPK013_005_1.wav",
-    "mpt_ee": "./data/v1.9.2/wav/SPK013_1/SPK013_007_1.wav",
-    "mpt_oo": "./data/v1.9.2/wav/SPK013_1/SPK013_008_1.wav"
+    "paragraph": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_006_1.wav",
+    "word": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_009_1.wav",
+    "mpt_ah": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_001_1.wav",
+    "ddk_puh": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_002_1.wav",
+    "ddk_tuh": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_003_1.wav",
+    "ddk_kuh": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_004_1.wav",
+    "ddk_pataka": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_005_1.wav",
+    "mpt_ee": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_007_1.wav",
+    "mpt_oo": "${AUDIO_DATA_HOME}/wav/SPK013_1/SPK013_008_1.wav"
   },
   "metadata": {
     "severity": 0,

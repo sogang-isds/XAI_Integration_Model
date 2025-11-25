@@ -112,8 +112,9 @@ class MultiTaskAllTasksSpeakerFusionModel(BaseWhisperModel):
                     print("    from scratch 학습 시에는 encoder를 freeze하지 않는 것을 권장합니다.")
                     print("    Encoder를 freeze하지 않고 진행합니다.")
 
-        # From scratch 학습 안내 메시지
-        if not pretrained_models_loaded and is_rank_zero():
+        # From scratch 학습 안내 메시지 (학습 모드일 때만 출력)
+        # load_from_checkpoint로 추론 시에는 출력하지 않음
+        if not pretrained_models_loaded and is_rank_zero() and hasattr(args, 'max_epochs'):
             print("\n🚀 From Scratch 학습 모드")
             print("   - 사전학습된 모델 없이 처음부터 학습을 시작합니다.")
             print("   - Whisper Encoder와 모든 레이어가 함께 학습됩니다.")
