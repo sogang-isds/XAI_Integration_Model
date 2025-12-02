@@ -41,8 +41,87 @@ from torch.utils.data import DataLoader
 from torch.nn.utils.rnn import pad_sequence
 
 
+# 캐시 관련 import
+import pickle
+import hashlib
+
 # eGeMAPS CSV 파일 기본 경로
 DEFAULT_EGEMAPS_CSV = PROJECT_ROOT / 'data' / 'egemaps_features.csv'
+
+# 캐시 디렉토리
+CACHE_DIR = PROJECT_ROOT / 'cache' / 'embeddings'
+
+
+def get_cache_key(checkpoint_path, data_home, max_samples=None):
+    """
+    캐시 키 생성
+
+    Args:
+        checkpoint_path: 체크포인트 경로
+        data_home: 데이터 홈 경로
+        max_samples: 최대 샘플 수
+
+    Returns:
+        str: 캐시 파일명
+    """
+    # 체크포인트 파일의 수정 시간 포함
+    ckpt_path = Path(checkpoint_path)
+    if ckpt_path.exists():
+        ckpt_mtime = ckpt_path.stat().st_mtime
+    else:
+        ckpt_mtime = 0
+
+    # 해시 생성
+    key_str = f"{checkpoint_path}|{data_home}|{max_samples}|{ckpt_mtime}"
+    key_hash = hashlib.md5(key_str.encode()).hexdigest()[:12]
+
+    # 파일명 생성
+    ckpt_name = ckpt_path.stem if ckpt_path.exists() else "unknown"
+    cache_name = f"emb_{ckpt_name}_{key_hash}.pkl"
+
+    return cache_name
+
+
+def save_embeddings_cache(results, cache_path):
+    """
+    임베딩 결과를 캐시 파일로 저장
+
+    Args:
+        results: 임베딩 추출 결과 딕셔너리
+        cache_path: 캐시 파일 경로
+    """
+    cache_path = Path(cache_path)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(cache_path, 'wb') as f:
+        pickle.dump(results, f)
+
+    print(f"  캐시 저장됨: {cache_path}")
+
+
+def load_embeddings_cache(cache_path):
+    """
+    캐시 파일에서 임베딩 결과 로드
+
+    Args:
+        cache_path: 캐시 파일 경로
+
+    Returns:
+        dict: 임베딩 결과 또는 None (캐시 없음)
+    """
+    cache_path = Path(cache_path)
+
+    if not cache_path.exists():
+        return None
+
+    try:
+        with open(cache_path, 'rb') as f:
+            results = pickle.load(f)
+        print(f"  캐시 로드됨: {cache_path}")
+        return results
+    except Exception as e:
+        print(f"  캐시 로드 실패: {e}")
+        return None
 
 # eGeMAPS 특징 컬럼 (메타데이터 제외)
 EGEMAPS_METADATA_COLS = ['task_type', 'file_path', 'speaker_id', 'severity',
@@ -1156,6 +1235,12 @@ def main():
                         help='eGeMAPS 처리 모드: speaker(화자단위 평균) 또는 task(태스크별)')
     parser.add_argument('--egemaps_task', type=str, default='task_006',
                         help='태스크 모드에서 사용할 태스크 타입 (예: task_006)')
+    parser.add_argument('--use_cache', action='store_true',
+                        help='캐시된 임베딩 사용 (있으면 로드, 없으면 추출 후 저장)')
+    parser.add_argument('--no_cache', action='store_true',
+                        help='캐시 사용 안 함 (항상 새로 추출)')
+    parser.add_argument('--cache_dir', type=str, default=None,
+                        help='캐시 디렉토리 경로 (기본: cache/embeddings)')
 
     args = parser.parse_args()
 
@@ -1178,6 +1263,16 @@ def main():
     print(f"  - eGeMAPS 모드: {args.egemaps_mode}")
     if args.egemaps_mode == 'task':
         print(f"  - eGeMAPS 태스크: {args.egemaps_task}")
+
+    # 캐시 설정
+    cache_dir = Path(args.cache_dir) if args.cache_dir else CACHE_DIR
+    cache_name = get_cache_key(checkpoint_path, data_home, args.max_samples)
+    cache_path = cache_dir / cache_name
+    use_cache = args.use_cache and not args.no_cache
+
+    print(f"  - 캐시 사용: {'예' if use_cache else '아니오'}")
+    if use_cache:
+        print(f"  - 캐시 경로: {cache_path}")
 
     # eGeMAPS 로더 초기화
     print("\neGeMAPS 특징 로딩 중...")
@@ -1269,16 +1364,31 @@ def main():
             collate_fn=collate_fn
         )
 
-        # 모델 로드
-        print("\n모델 로딩 중...")
-        model = load_model(checkpoint_path, args.device)
+        # 캐시에서 임베딩 로드 시도
+        results = None
+        if use_cache:
+            print("\n캐시 확인 중...")
+            results = load_embeddings_cache(cache_path)
 
-        # 임베딩 추출기 생성
-        extractor = EmbeddingExtractor(model, args.device)
+        if results is None:
+            # 캐시가 없거나 로드 실패 시 새로 추출
+            # 모델 로드
+            print("\n모델 로딩 중...")
+            model = load_model(checkpoint_path, args.device)
 
-        # 임베딩 추출
-        print("\n임베딩 추출 중...")
-        results = extractor.extract_embeddings(dataloader, args.max_samples)
+            # 임베딩 추출기 생성
+            extractor = EmbeddingExtractor(model, args.device)
+
+            # 임베딩 추출
+            print("\n임베딩 추출 중...")
+            results = extractor.extract_embeddings(dataloader, args.max_samples)
+
+            # 캐시 저장
+            if use_cache:
+                print("\n캐시 저장 중...")
+                save_embeddings_cache(results, cache_path)
+        else:
+            print(f"  캐시에서 {len(results['speaker_ids'])}개 샘플 로드됨")
 
         print(f"\n추출된 샘플 수: {len(results['speaker_ids'])}")
 
