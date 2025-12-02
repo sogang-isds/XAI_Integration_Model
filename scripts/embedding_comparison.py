@@ -19,13 +19,16 @@ Attention Pooling 전/후 임베딩을 비교하여 유사 음성 검색에 최�
 
 import os
 import sys
+import json
 import torch
 import numpy as np
 import pandas as pd
 from pathlib import Path
 from collections import defaultdict
-from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.metrics.pairwise import cosine_similarity, euclidean_distances
 from sklearn.metrics import silhouette_score
+from scipy.stats import spearmanr
+from scipy.spatial.distance import pdist, squareform
 from tqdm import tqdm
 
 # 프로젝트 루트를 Python 경로에 추가
@@ -36,6 +39,227 @@ from dataset import MultiTaskAllTasksDataset
 from common import AUDIO_DATA_HOME
 from torch.utils.data import DataLoader
 from torch.nn.utils.rnn import pad_sequence
+
+
+# eGeMAPS CSV 파일 기본 경로
+DEFAULT_EGEMAPS_CSV = PROJECT_ROOT / 'data' / 'egemaps_features.csv'
+
+# eGeMAPS 특징 컬럼 (메타데이터 제외)
+EGEMAPS_METADATA_COLS = ['task_type', 'file_path', 'speaker_id', 'severity',
+                         'severity_label', 'gender', 'age', 'age_group', 'split']
+
+
+class EgemapsLoader:
+    """eGeMAPS CSV 파일에서 특징을 로드하는 클래스"""
+
+    def __init__(self, csv_path=None):
+        """
+        Args:
+            csv_path: eGeMAPS CSV 파일 경로 (None이면 기본 경로 사용)
+        """
+        self.csv_path = Path(csv_path) if csv_path else DEFAULT_EGEMAPS_CSV
+        self.df = None
+        self.feature_cols = None
+        self._load()
+
+    def _load(self):
+        """CSV 파일 로드 및 특징 컬럼 식별"""
+        if not self.csv_path.exists():
+            raise FileNotFoundError(f"eGeMAPS CSV 파일을 찾을 수 없습니다: {self.csv_path}")
+
+        self.df = pd.read_csv(self.csv_path, encoding='utf-8-sig')
+
+        # 특징 컬럼 식별 (메타데이터 제외)
+        self.feature_cols = [col for col in self.df.columns if col not in EGEMAPS_METADATA_COLS]
+        print(f"[eGeMAPS] 로드 완료: {len(self.df)} 샘플, {len(self.feature_cols)}차원 특징")
+
+    def get_by_speaker(self, speaker_id, aggregate='mean'):
+        """
+        화자별 eGeMAPS 특징 반환 (모든 태스크 집계)
+
+        Args:
+            speaker_id: 화자 ID
+            aggregate: 집계 방법 ('mean', 'median', 'first')
+
+        Returns:
+            np.ndarray: (n_features,) 집계된 특징 벡터 또는 None
+        """
+        speaker_df = self.df[self.df['speaker_id'] == speaker_id]
+        if len(speaker_df) == 0:
+            return None
+
+        features = speaker_df[self.feature_cols].values
+
+        if aggregate == 'mean':
+            return np.mean(features, axis=0).astype(np.float32)
+        elif aggregate == 'median':
+            return np.median(features, axis=0).astype(np.float32)
+        elif aggregate == 'first':
+            return features[0].astype(np.float32)
+        else:
+            raise ValueError(f"Unknown aggregate method: {aggregate}")
+
+    def get_by_task(self, speaker_id, task_type):
+        """
+        특정 화자의 특정 태스크 eGeMAPS 특징 반환
+
+        Args:
+            speaker_id: 화자 ID
+            task_type: 태스크 타입 (예: 'task_001', 'task_006')
+
+        Returns:
+            np.ndarray: (n_features,) 특징 벡터 또는 None
+        """
+        mask = (self.df['speaker_id'] == speaker_id) & (self.df['task_type'] == task_type)
+        task_df = self.df[mask]
+        if len(task_df) == 0:
+            return None
+
+        return task_df[self.feature_cols].values[0].astype(np.float32)
+
+    def get_speaker_features_dict(self, speaker_ids=None, aggregate='mean'):
+        """
+        여러 화자의 eGeMAPS 특징을 딕셔너리로 반환
+
+        Args:
+            speaker_ids: 화자 ID 리스트 (None이면 모든 화자)
+            aggregate: 집계 방법
+
+        Returns:
+            dict: {speaker_id: np.ndarray} 형태의 딕셔너리
+        """
+        if speaker_ids is None:
+            speaker_ids = self.df['speaker_id'].unique()
+
+        result = {}
+        for speaker_id in speaker_ids:
+            features = self.get_by_speaker(speaker_id, aggregate)
+            if features is not None:
+                result[speaker_id] = features
+
+        return result
+
+    def get_task_features_dict(self, speaker_ids=None, task_type='task_006'):
+        """
+        여러 화자의 특정 태스크 eGeMAPS 특징을 딕셔너리로 반환
+
+        Args:
+            speaker_ids: 화자 ID 리스트 (None이면 모든 화자)
+            task_type: 태스크 타입
+
+        Returns:
+            dict: {speaker_id: np.ndarray} 형태의 딕셔너리
+        """
+        if speaker_ids is None:
+            speaker_ids = self.df['speaker_id'].unique()
+
+        result = {}
+        for speaker_id in speaker_ids:
+            features = self.get_by_task(speaker_id, task_type)
+            if features is not None:
+                result[speaker_id] = features
+
+        return result
+
+    def get_task_group_features_dict(self, speaker_ids=None, task_group='paragraph'):
+        """
+        여러 화자의 태스크 그룹별 eGeMAPS 특징을 딕셔너리로 반환
+
+        Args:
+            speaker_ids: 화자 ID 리스트 (None이면 모든 화자)
+            task_group: 태스크 그룹 ('paragraph', 'word', 'ddk', 'mpt')
+
+        Returns:
+            dict: {speaker_id: np.ndarray} 형태의 딕셔너리
+        """
+        # 태스크 그룹 정의
+        TASK_GROUPS = {
+            'paragraph': ['task_006'],
+            'word': ['task_009'],
+            'ddk': ['task_002', 'task_003', 'task_004', 'task_005'],
+            'mpt': ['task_001', 'task_007', 'task_008']
+        }
+
+        if task_group not in TASK_GROUPS:
+            raise ValueError(f"Unknown task group: {task_group}. Available: {list(TASK_GROUPS.keys())}")
+
+        task_types = TASK_GROUPS[task_group]
+
+        if speaker_ids is None:
+            speaker_ids = self.df['speaker_id'].unique()
+
+        result = {}
+        for speaker_id in speaker_ids:
+            # 해당 태스크 그룹의 모든 태스크 특징 수집
+            features_list = []
+            for task_type in task_types:
+                features = self.get_by_task(speaker_id, task_type)
+                if features is not None:
+                    features_list.append(features)
+
+            # 여러 태스크가 있으면 평균, 하나면 그대로
+            if len(features_list) > 0:
+                result[speaker_id] = np.mean(features_list, axis=0).astype(np.float32)
+
+        return result
+
+    @property
+    def n_features(self):
+        """eGeMAPS 특징 차원 수"""
+        return len(self.feature_cols)
+
+    @property
+    def available_speakers(self):
+        """사용 가능한 화자 ID 목록"""
+        return self.df['speaker_id'].unique().tolist()
+
+    @property
+    def available_tasks(self):
+        """사용 가능한 태스크 타입 목록"""
+        return self.df['task_type'].unique().tolist()
+
+
+def load_speaker_splits(data_home):
+    """
+    complete_files JSON에서 train/valid/test 화자 목록 로드
+
+    Args:
+        data_home: 데이터 홈 디렉토리 경로
+
+    Returns:
+        dict: {'train': set(), 'valid': set(), 'test': set()} 형태의 화자 집합
+    """
+    splits = {'train': set(), 'valid': set(), 'test': set()}
+
+    for split_name in ['train', 'valid', 'test']:
+        json_path = os.path.join(data_home, 'split', 'complete_files',
+                                 f'{split_name}_complete_files_v1.9.2.json')
+        if os.path.exists(json_path):
+            with open(json_path, 'r') as f:
+                data = json.load(f)
+            for task_data in data.get('by_task', {}).values():
+                for file_info in task_data.get('files', []):
+                    splits[split_name].add(file_info['speaker_id'])
+
+    return splits
+
+
+def get_speaker_split_mapping(data_home):
+    """
+    화자 ID → split 매핑 딕셔너리 생성
+
+    Args:
+        data_home: 데이터 홈 디렉토리 경로
+
+    Returns:
+        dict: {speaker_id: 'train'/'valid'/'test'} 형태의 매핑
+    """
+    splits = load_speaker_splits(data_home)
+    mapping = {}
+    for split_name, speakers in splits.items():
+        for speaker_id in speakers:
+            mapping[speaker_id] = split_name
+    return mapping
 
 
 class EmbeddingExtractor:
@@ -76,6 +300,7 @@ class EmbeddingExtractor:
         results = {
             'speaker_ids': [],
             'severities': [],
+            'egemaps': [],  # eGeMAPS 특징 추가
             'pre_attention': defaultdict(list),
             'task_specific': defaultdict(list),
             'fused_embedding': [],
@@ -94,7 +319,7 @@ class EmbeddingExtractor:
                 (paragraph_audios_list, paragraph_lengths,
                  word_audios_list, word_lengths,
                  ddk_audios_batch, mpt_audios_batch,
-                 severities, speaker_ids, _) = batch
+                 severities, speaker_ids, egemaps_batch) = batch
 
                 # GPU로 이동
                 paragraph_audios_list = paragraph_audios_list.to(self.device)
@@ -124,6 +349,12 @@ class EmbeddingExtractor:
                 for i in range(batch_size):
                     results['speaker_ids'].append(speaker_ids[i])
                     results['severities'].append(severities[i].item())
+
+                    # eGeMAPS 저장
+                    if egemaps_batch[i] is not None:
+                        results['egemaps'].append(egemaps_batch[i].numpy() if isinstance(egemaps_batch[i], torch.Tensor) else egemaps_batch[i])
+                    else:
+                        results['egemaps'].append(None)
 
                     # Pre-attention (세그먼트 평균)
                     for task in ['paragraph', 'word', 'ddk', 'mpt']:
@@ -349,37 +580,217 @@ def compute_silhouette(embeddings, severities):
     return {'silhouette': score}
 
 
-def evaluate_embeddings(embeddings, severities, name):
-    """임베딩 평가"""
+def compute_egemaps_correlation(embeddings, egemaps_features):
+    """
+    임베딩 거리와 eGeMAPS 거리 간의 Spearman 상관계수 계산
+
+    높은 상관계수 = 임베딩이 음향 특성을 잘 반영함
+
+    Args:
+        embeddings: (N, D) 임베딩 행렬
+        egemaps_features: (N, F) eGeMAPS 특징 행렬
+
+    Returns:
+        dict: Spearman 상관계수 및 p-value
+    """
+    if egemaps_features is None or len(egemaps_features) < 3:
+        return {'egemaps_corr': 0.0, 'egemaps_pval': 1.0}
+
+    # 유효한 eGeMAPS만 필터링 (None이 아닌 것)
+    valid_mask = [e is not None and not np.isnan(e).all() for e in egemaps_features]
+    if sum(valid_mask) < 3:
+        return {'egemaps_corr': 0.0, 'egemaps_pval': 1.0}
+
+    valid_embeddings = embeddings[valid_mask]
+    valid_egemaps = np.stack([e for e, v in zip(egemaps_features, valid_mask) if v])
+
+    # 거리 행렬 계산
+    emb_distances = pdist(valid_embeddings, metric='cosine')
+    egemaps_distances = pdist(valid_egemaps, metric='euclidean')
+
+    # Spearman 상관계수
+    corr, pval = spearmanr(emb_distances, egemaps_distances)
+
+    return {
+        'egemaps_corr': corr if not np.isnan(corr) else 0.0,
+        'egemaps_pval': pval if not np.isnan(pval) else 1.0
+    }
+
+
+def compute_topk_overlap(embeddings, egemaps_features, k_values=[3, 5, 10]):
+    """
+    임베딩 기반 Top-K 검색과 eGeMAPS 기반 Top-K 검색의 일치율 계산
+
+    높은 일치율 = 임베딩이 음향 특성과 유사한 순서로 화자를 찾음
+
+    Args:
+        embeddings: (N, D) 임베딩 행렬
+        egemaps_features: (N, F) eGeMAPS 특징 행렬 또는 리스트
+        k_values: 평가할 K 값들
+
+    Returns:
+        dict: 각 K에 대한 일치율
+    """
+    if egemaps_features is None:
+        return {f'TopK_Overlap@{k}': 0.0 for k in k_values}
+
+    # 유효한 eGeMAPS만 필터링
+    valid_mask = [e is not None and not (isinstance(e, np.ndarray) and np.isnan(e).all())
+                  for e in egemaps_features]
+    if sum(valid_mask) < max(k_values) + 1:
+        return {f'TopK_Overlap@{k}': 0.0 for k in k_values}
+
+    valid_indices = [i for i, v in enumerate(valid_mask) if v]
+    valid_embeddings = embeddings[valid_mask]
+    valid_egemaps = np.stack([egemaps_features[i] for i in valid_indices])
+
+    n_samples = len(valid_embeddings)
+
+    # 유사도/거리 행렬 계산
+    emb_similarity = cosine_similarity(valid_embeddings)
+    egemaps_distances = euclidean_distances(valid_egemaps)
+
+    results = {}
+    for k in k_values:
+        if k >= n_samples:
+            k_actual = n_samples - 1
+        else:
+            k_actual = k
+
+        overlaps = []
+        for i in range(n_samples):
+            # 임베딩 기준 Top-K (유사도 높은 순)
+            emb_sim = emb_similarity[i].copy()
+            emb_sim[i] = -np.inf  # 자기 자신 제외
+            emb_topk = set(np.argsort(emb_sim)[-k_actual:])
+
+            # eGeMAPS 기준 Top-K (거리 작은 순)
+            egemaps_dist = egemaps_distances[i].copy()
+            egemaps_dist[i] = np.inf  # 자기 자신 제외
+            egemaps_topk = set(np.argsort(egemaps_dist)[:k_actual])
+
+            # 일치율
+            overlap = len(emb_topk & egemaps_topk) / k_actual
+            overlaps.append(overlap)
+
+        results[f'TopK_Overlap@{k}'] = np.mean(overlaps)
+
+    return results
+
+
+def visualize_embeddings(embeddings, severities, egemaps_features, name, output_dir=None):
+    """
+    t-SNE를 사용한 임베딩 시각화
+
+    Args:
+        embeddings: (N, D) 임베딩 행렬
+        severities: 심각도 레이블
+        egemaps_features: eGeMAPS 특징 (시각화에 직접 사용 안함)
+        name: 임베딩 이름
+        output_dir: 저장 경로 (None이면 표시만)
+    """
+    try:
+        from sklearn.manifold import TSNE
+        import matplotlib.pyplot as plt
+        import matplotlib
+        matplotlib.use('Agg')  # GUI 없이 실행
+
+        # t-SNE 차원 축소
+        n_samples = embeddings.shape[0]
+        perplexity = min(30, n_samples - 1)  # 샘플 수보다 작게
+
+        tsne = TSNE(n_components=2, perplexity=perplexity, random_state=42)
+        embeddings_2d = tsne.fit_transform(embeddings)
+
+        # 시각화
+        plt.figure(figsize=(10, 8))
+        severity_names = {0: 'NORMAL', 1: 'MILD-MODERATE', 2: 'SEVERE'}
+        colors = {0: 'green', 1: 'orange', 2: 'red'}
+
+        for sev in sorted(set(severities)):
+            mask = np.array(severities) == sev
+            plt.scatter(
+                embeddings_2d[mask, 0],
+                embeddings_2d[mask, 1],
+                c=colors.get(sev, 'gray'),
+                label=severity_names.get(sev, f'Class {sev}'),
+                alpha=0.7,
+                s=50
+            )
+
+        plt.legend()
+        plt.title(f'{name} - t-SNE Visualization')
+        plt.xlabel('t-SNE 1')
+        plt.ylabel('t-SNE 2')
+        plt.tight_layout()
+
+        if output_dir:
+            output_path = Path(output_dir) / f'{name.replace(" ", "_").replace("/", "-")}_tsne.png'
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            plt.savefig(output_path, dpi=150)
+            plt.close()
+            return str(output_path)
+        else:
+            plt.close()
+            return None
+
+    except Exception as e:
+        print(f"  시각화 오류: {e}")
+        return None
+
+
+def evaluate_embeddings(embeddings, severities, name, egemaps_features=None, output_dir=None):
+    """임베딩 평가 - eGeMAPS 상관 분석 중심"""
     print(f"\n{'='*60}")
     print(f"  {name}")
     print(f"{'='*60}")
     print(f"  차원: {embeddings.shape[1]}")
 
+    # ===== 주요 지표: eGeMAPS 상관 분석 =====
+    egemaps_corr_results = compute_egemaps_correlation(embeddings, egemaps_features)
+    topk_overlap_results = compute_topk_overlap(embeddings, egemaps_features)
+
+    print(f"\n  [음향 특성 반영도 - 주요 지표]")
+    print(f"    eGeMAPS 거리 상관: {egemaps_corr_results['egemaps_corr']:.4f} (p={egemaps_corr_results['egemaps_pval']:.4f})")
+    print(f"    Top-K 일치율 (eGeMAPS):")
+    for k, v in topk_overlap_results.items():
+        print(f"      {k}: {v:.4f}")
+
+    # ===== 보조 지표: 심각도 기반 =====
+    print(f"\n  [심각도 기반 - 보조 지표]")
+
     # Precision@K
     precision_results = compute_precision_at_k(embeddings, severities)
-    print(f"\n  [Precision@K]")
+    print(f"    Precision@K (동일 심각도):")
     for k, v in precision_results.items():
-        print(f"    {k}: {v:.4f}")
-
-    # 클래스 내/간 유사도
-    ratio_results = compute_intra_inter_ratio(embeddings, severities)
-    print(f"\n  [클래스 내/간 유사도]")
-    print(f"    클래스 내 평균: {ratio_results['intra_mean']:.4f}")
-    print(f"    클래스 간 평균: {ratio_results['inter_mean']:.4f}")
-    print(f"    비율 (내/간): {ratio_results['ratio']:.4f}")
+        print(f"      {k}: {v:.4f}")
 
     # Silhouette Score
     sil_results = compute_silhouette(embeddings, severities)
-    print(f"\n  [Silhouette Score]")
-    print(f"    Score: {sil_results['silhouette']:.4f}")
+    print(f"    Silhouette Score: {sil_results['silhouette']:.4f}")
+
+    # 클래스 내/간 유사도
+    ratio_results = compute_intra_inter_ratio(embeddings, severities)
+    print(f"    클래스 내/간 비율: {ratio_results['ratio']:.4f}")
+
+    # 시각화 (output_dir이 지정된 경우)
+    viz_path = None
+    if output_dir:
+        viz_path = visualize_embeddings(embeddings, severities, egemaps_features, name, output_dir)
+        if viz_path:
+            print(f"\n  [시각화 저장됨] {viz_path}")
 
     return {
         'name': name,
         'dim': embeddings.shape[1],
+        # 주요 지표
+        **egemaps_corr_results,
+        **topk_overlap_results,
+        # 보조 지표
         **precision_results,
         **ratio_results,
-        **sil_results
+        **sil_results,
+        'viz_path': viz_path
     }
 
 
@@ -554,6 +965,18 @@ def main():
                         help='최대 샘플 수 (테스트용)')
     parser.add_argument('--device', type=str, default='cuda',
                         help='디바이스 (cuda/cpu)')
+    parser.add_argument('--visualize', action='store_true',
+                        help='t-SNE 시각화 생성')
+    parser.add_argument('--output_dir', type=str, default='embedding_results',
+                        help='결과 저장 디렉토리')
+    parser.add_argument('--egemaps_csv', type=str,
+                        default='data/egemaps_features.csv',
+                        help='eGeMAPS 특징 CSV 파일 경로')
+    parser.add_argument('--egemaps_mode', type=str, default='speaker',
+                        choices=['speaker', 'task'],
+                        help='eGeMAPS 처리 모드: speaker(화자단위 평균) 또는 task(태스크별)')
+    parser.add_argument('--egemaps_task', type=str, default='task_006',
+                        help='태스크 모드에서 사용할 태스크 타입 (예: task_006)')
 
     args = parser.parse_args()
 
@@ -561,6 +984,8 @@ def main():
     checkpoint_path = PROJECT_ROOT / args.checkpoint
     csv_path = PROJECT_ROOT / args.csv
     data_home = args.data_home
+
+    egemaps_csv_path = PROJECT_ROOT / args.egemaps_csv
 
     print("=" * 70)
     print("  임베딩 비교 실험: Attention Pooling 전 vs 후")
@@ -570,6 +995,14 @@ def main():
     print(f"  - CSV: {csv_path}")
     print(f"  - 데이터 홈: {data_home}")
     print(f"  - 디바이스: {args.device}")
+    print(f"  - eGeMAPS CSV: {egemaps_csv_path}")
+    print(f"  - eGeMAPS 모드: {args.egemaps_mode}")
+    if args.egemaps_mode == 'task':
+        print(f"  - eGeMAPS 태스크: {args.egemaps_task}")
+
+    # eGeMAPS 로더 초기화
+    print("\neGeMAPS 특징 로딩 중...")
+    egemaps_loader = EgemapsLoader(egemaps_csv_path)
 
     # CSV에서 화자 정보 로드
     df = pd.read_csv(csv_path)
@@ -631,8 +1064,9 @@ def main():
         merged_complete_path = f.name
 
     try:
-        # 데이터셋 생성
+        # 데이터셋 생성 (egemaps_dir 제거 - CSV에서 직접 로드)
         print("\n데이터셋 로딩 중...")
+
         dataset = MultiTaskAllTasksDataset(
             paragraph_json=merged_paragraph_path,
             word_json=merged_word_path,
@@ -640,7 +1074,8 @@ def main():
             metadata_path=metadata_path,
             base_audio_path=data_home,
             max_paragraph_segments=10,
-            max_word_windows=10
+            max_word_windows=10,
+            egemaps_dir=None  # CSV에서 별도 로드
         )
 
         dataloader = DataLoader(
@@ -664,6 +1099,62 @@ def main():
 
         print(f"\n추출된 샘플 수: {len(results['speaker_ids'])}")
 
+        # Split 정보 로드
+        print("\nSplit 정보 로딩 중...")
+        speaker_split_mapping = get_speaker_split_mapping(data_home)
+        speaker_ids = results['speaker_ids']
+
+        # 각 화자의 split 저장
+        results['splits'] = [speaker_split_mapping.get(sid, 'unknown') for sid in speaker_ids]
+
+        # Split별 화자 수 출력
+        split_counts = {}
+        for split in results['splits']:
+            split_counts[split] = split_counts.get(split, 0) + 1
+        print(f"  - Train: {split_counts.get('train', 0)}명")
+        print(f"  - Valid: {split_counts.get('valid', 0)}명")
+        print(f"  - Test: {split_counts.get('test', 0)}명")
+
+        # eGeMAPS CSV에서 특징 로드 (모드에 따라 처리)
+        print(f"\neGeMAPS 특징 매핑 중 ({args.egemaps_mode} 모드)...")
+        speaker_ids = results['speaker_ids']
+
+        if args.egemaps_mode == 'speaker':
+            # 화자단위: 모든 태스크의 평균
+            egemaps_dict = egemaps_loader.get_speaker_features_dict(speaker_ids, aggregate='mean')
+            egemaps_features = [egemaps_dict.get(sid) for sid in speaker_ids]
+            # 모든 임베딩에 동일한 eGeMAPS 사용
+            egemaps_by_task = {
+                'paragraph': egemaps_features,
+                'word': egemaps_features,
+                'ddk': egemaps_features,
+                'mpt': egemaps_features,
+                'fused': egemaps_features
+            }
+            valid_egemaps = [e for e in egemaps_features if e is not None]
+            print(f"유효한 eGeMAPS: {len(valid_egemaps)}/{len(egemaps_features)}")
+        else:
+            # 태스크별: 각 태스크 그룹에 해당하는 eGeMAPS 사용
+            egemaps_by_task = {}
+            task_groups = ['paragraph', 'word', 'ddk', 'mpt']
+
+            for task_group in task_groups:
+                egemaps_dict = egemaps_loader.get_task_group_features_dict(speaker_ids, task_group=task_group)
+                egemaps_features = [egemaps_dict.get(sid) for sid in speaker_ids]
+                egemaps_by_task[task_group] = egemaps_features
+                valid_count = sum(1 for e in egemaps_features if e is not None)
+                print(f"  - {task_group.upper()}: {valid_count}/{len(egemaps_features)} 유효")
+
+            # Fused 임베딩용: 화자 평균 사용
+            egemaps_dict = egemaps_loader.get_speaker_features_dict(speaker_ids, aggregate='mean')
+            egemaps_by_task['fused'] = [egemaps_dict.get(sid) for sid in speaker_ids]
+
+        # 시각화 출력 디렉토리
+        output_dir = PROJECT_ROOT / args.output_dir if args.visualize else None
+        if output_dir:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            print(f"시각화 저장 경로: {output_dir}")
+
         # 비교 실험 결과 저장
         all_results = []
 
@@ -676,7 +1167,9 @@ def main():
             result = evaluate_embeddings(
                 results['pre_attention'][task],
                 results['severities'],
-                f"Pre-Attention ({task.upper()})"
+                f"Pre-Attention ({task.upper()})",
+                egemaps_features=egemaps_by_task[task],
+                output_dir=output_dir
             )
             all_results.append(result)
 
@@ -690,7 +1183,9 @@ def main():
         result = evaluate_embeddings(
             pre_attention_concat,
             results['severities'],
-            "Pre-Attention (결합, 1024차원)"
+            "Pre-Attention (결합, 1024차원)",
+            egemaps_features=egemaps_by_task['fused'],
+            output_dir=output_dir
         )
         all_results.append(result)
 
@@ -703,7 +1198,9 @@ def main():
             result = evaluate_embeddings(
                 results['task_specific'][task],
                 results['severities'],
-                f"Post-Attention ({task.upper()})"
+                f"Post-Attention ({task.upper()})",
+                egemaps_features=egemaps_by_task[task],
+                output_dir=output_dir
             )
             all_results.append(result)
 
@@ -715,38 +1212,125 @@ def main():
         result = evaluate_embeddings(
             results['fused_embedding'],
             results['severities'],
-            "Fused Embedding (1024차원)"
+            "Fused Embedding (1024차원)",
+            egemaps_features=egemaps_by_task['fused'],
+            output_dir=output_dir
         )
         all_results.append(result)
 
         result = evaluate_embeddings(
             results['fused_features'],
             results['severities'],
-            "Fused Features (256차원)"
+            "Fused Features (256차원)",
+            egemaps_features=egemaps_by_task['fused'],
+            output_dir=output_dir
         )
         all_results.append(result)
 
         # 요약
-        print("\n" + "=" * 70)
-        print("  종합 비교 (P@5 기준 정렬)")
-        print("=" * 70)
+        print("\n" + "=" * 80)
+        print("  종합 비교 (eGeMAPS 상관계수 기준 정렬)")
+        print("=" * 80)
 
-        # P@5 기준 정렬
-        sorted_results = sorted(all_results, key=lambda x: x.get('P@5', 0), reverse=True)
+        # eGeMAPS 상관계수 기준 정렬 (높을수록 좋음)
+        sorted_results = sorted(all_results, key=lambda x: x.get('egemaps_corr', 0), reverse=True)
 
-        print(f"\n{'임베딩':<35} {'차원':>6} {'P@3':>8} {'P@5':>8} {'P@10':>8} {'내/간':>8} {'Sil':>8}")
-        print("-" * 90)
+        # 주요 지표: eGeMAPS 상관, Top-K 일치율
+        print(f"\n{'임베딩':<35} {'차원':>6} {'eGeMAPS':>10} {'Top3':>8} {'Top5':>8} {'P@5':>8}")
+        print("-" * 85)
 
         for r in sorted_results:
-            print(f"{r['name']:<35} {r['dim']:>6} {r.get('P@3', 0):>8.4f} {r.get('P@5', 0):>8.4f} {r.get('P@10', 0):>8.4f} {r.get('ratio', 0):>8.4f} {r.get('silhouette', 0):>8.4f}")
+            egemaps_corr = r.get('egemaps_corr', 0)
+            top3_overlap = r.get('TopK_Overlap@3', 0)
+            top5_overlap = r.get('TopK_Overlap@5', 0)
+            print(f"{r['name']:<35} {r['dim']:>6} {egemaps_corr:>10.4f} {top3_overlap:>8.4f} {top5_overlap:>8.4f} {r.get('P@5', 0):>8.4f}")
 
         # 최적 임베딩 추천
         best = sorted_results[0]
-        print("\n" + "=" * 70)
+        print("\n" + "=" * 80)
         print(f"  추천 임베딩: {best['name']}")
-        print(f"  - P@5: {best.get('P@5', 0):.4f}")
-        print(f"  - Silhouette: {best.get('silhouette', 0):.4f}")
-        print("=" * 70)
+        print(f"  [주요 지표]")
+        print(f"  - eGeMAPS 상관계수: {best.get('egemaps_corr', 0):.4f} (임베딩-음성특성 거리 상관)")
+        top3 = best.get('TopK_Overlap@3', 0)
+        top5 = best.get('TopK_Overlap@5', 0)
+        if top3 > 0 or top5 > 0:
+            print(f"  - Top-K 일치율: Top3={top3:.4f}, Top5={top5:.4f}")
+        print(f"  [보조 지표]")
+        print(f"  - P@5 (심각도 기반): {best.get('P@5', 0):.4f}")
+        print(f"  - Silhouette Score: {best.get('silhouette', 0):.4f}")
+        print("=" * 80)
+
+        # ================================================================
+        # Split별 평가 (Train / Valid / Test)
+        # ================================================================
+        print("\n\n" + "=" * 80)
+        print("  Split별 성능 평가 (Train / Valid / Test)")
+        print("=" * 80)
+
+        # 대표 임베딩 선택 (가장 좋은 성능을 보인 임베딩 사용)
+        # Pre-Attention PARAGRAPH 임베딩 사용
+        representative_embedding = results['pre_attention']['paragraph']
+        representative_egemaps = egemaps_by_task['paragraph']
+
+        splits_to_evaluate = ['train', 'valid', 'test']
+        split_results_summary = {}
+
+        for split_name in splits_to_evaluate:
+            # Split에 해당하는 인덱스 추출
+            split_indices = [i for i, s in enumerate(results['splits']) if s == split_name]
+
+            if len(split_indices) < 3:
+                print(f"\n[{split_name.upper()}] 샘플 수 부족 ({len(split_indices)}명) - 건너뜀")
+                continue
+
+            # Split별 데이터 추출
+            split_embeddings = representative_embedding[split_indices]
+            split_severities = [results['severities'][i] for i in split_indices]
+            split_egemaps = [representative_egemaps[i] for i in split_indices]
+            split_speaker_ids = [results['speaker_ids'][i] for i in split_indices]
+
+            print(f"\n{'='*60}")
+            print(f"  [{split_name.upper()}] 평가 (화자 {len(split_indices)}명)")
+            print(f"{'='*60}")
+
+            # 심각도 분포
+            severity_dist = {}
+            for sev in split_severities:
+                severity_dist[sev] = severity_dist.get(sev, 0) + 1
+            severity_names = {0: 'NORMAL', 1: 'MILD-MODERATE', 2: 'SEVERE'}
+            dist_str = ', '.join([f"{severity_names.get(k, k)}: {v}" for k, v in sorted(severity_dist.items())])
+            print(f"  심각도 분포: {dist_str}")
+
+            # 평가 수행
+            split_result = evaluate_embeddings(
+                split_embeddings,
+                split_severities,
+                f"{split_name.upper()} - Pre-Attention (PARAGRAPH)",
+                egemaps_features=split_egemaps,
+                output_dir=None  # Split별 시각화는 생략
+            )
+
+            split_results_summary[split_name] = split_result
+
+        # Split별 요약 테이블
+        print("\n" + "=" * 80)
+        print("  Split별 성능 요약 (Pre-Attention PARAGRAPH 기준)")
+        print("=" * 80)
+
+        print(f"\n{'Split':<10} {'화자수':>8} {'eGeMAPS':>10} {'Top3':>8} {'Top5':>8} {'P@5':>8}")
+        print("-" * 60)
+
+        for split_name in splits_to_evaluate:
+            if split_name in split_results_summary:
+                r = split_results_summary[split_name]
+                n_speakers = len([s for s in results['splits'] if s == split_name])
+                egemaps_corr = r.get('egemaps_corr', 0)
+                top3 = r.get('TopK_Overlap@3', 0)
+                top5 = r.get('TopK_Overlap@5', 0)
+                p5 = r.get('P@5', 0)
+                print(f"{split_name.upper():<10} {n_speakers:>8} {egemaps_corr:>10.4f} {top3:>8.4f} {top5:>8.4f} {p5:>8.4f}")
+
+        print("=" * 80)
 
     finally:
         # 임시 파일 삭제
