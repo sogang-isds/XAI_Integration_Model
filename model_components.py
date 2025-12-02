@@ -101,6 +101,71 @@ class AttentionPooling(nn.Module):
         return pooled, attention_weights
 
 
+class DualPooling(nn.Module):
+    """
+    Attention Pooling + Mean Pooling 결합 레이어
+    음향적 특성 보존을 위해 두 가지 풀링 방식을 결합
+
+    - Attention Pooling: 분류에 중요한 특성 강조
+    - Mean Pooling: 전체 음향적 특성 보존 (발화 속도, 음질, 억양 등)
+    """
+
+    def __init__(self, input_dim=256, hidden_dim=128, output_dim=256, dropout_rate=0.1):
+        """
+        Args:
+            input_dim: 입력 임베딩 차원
+            hidden_dim: Attention 레이어의 hidden 차원
+            output_dim: 출력 임베딩 차원
+            dropout_rate: Dropout 비율
+        """
+        super(DualPooling, self).__init__()
+
+        # Attention Pooling
+        self.attention_pooling = AttentionPooling(input_dim, hidden_dim)
+
+        # Projection layer (Attention + Mean 결합 후 차원 축소)
+        # input_dim * 2 (Attention + Mean) -> output_dim
+        self.projection = nn.Sequential(
+            nn.Linear(input_dim * 2, output_dim),
+            nn.LayerNorm(output_dim),
+            nn.ReLU(),
+            nn.Dropout(dropout_rate)
+        )
+
+    def forward(self, embeddings, lengths=None):
+        """
+        Args:
+            embeddings: 세그먼트 임베딩, shape (B, N, D)
+                       B: batch size, N: 세그먼트 수, D: 임베딩 차원
+            lengths: 각 샘플의 실제 세그먼트 수, shape (B,)
+        Returns:
+            output: Dual pooled features, shape (B, output_dim)
+            attention_weights: Attention 가중치, shape (B, N)
+        """
+        # Attention Pooling: 분류에 중요한 특성 강조
+        attn_pooled, attention_weights = self.attention_pooling(embeddings, lengths)
+
+        # Mean Pooling: 전체 음향 특성 보존 (마스킹 적용)
+        if lengths is not None:
+            # 마스크 생성: (B, N)
+            batch_size, max_len, embed_dim = embeddings.size()
+            mask = torch.arange(max_len, device=embeddings.device).unsqueeze(0) < lengths.unsqueeze(1)
+            # 마스킹 적용
+            masked_embeddings = embeddings * mask.unsqueeze(-1).float()
+            # 실제 세그먼트 수로 나누어 평균 계산
+            mean_pooled = masked_embeddings.sum(dim=1) / lengths.unsqueeze(-1).float().clamp(min=1)
+        else:
+            mean_pooled = embeddings.mean(dim=1)
+
+        # Attention + Mean 결합
+        combined = torch.cat([attn_pooled, mean_pooled], dim=-1)  # (B, input_dim * 2)
+
+        # Projection
+        output = self.projection(combined)  # (B, output_dim)
+
+        return output, attention_weights
+
+
 class BaseWhisperModel(pl.LightningModule):
     """
     Whisper 기반 모델의 기본 클래스
