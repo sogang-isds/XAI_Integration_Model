@@ -219,6 +219,125 @@ class EgemapsLoader:
         return self.df['task_type'].unique().tolist()
 
 
+class ClinicalFeaturesLoader:
+    """임상 평가 점수 CSV 파일에서 특징을 로드하는 클래스"""
+
+    # 태스크별 임상 피쳐 매핑
+    TASK_FEATURES = {
+        'mpt': [
+            'MPT_음량 변동', 'MPT_소리 선명도', 'MPT_목소리 떨림', 'MPT_소리 높낮이',
+            'MPT_소리 크기', 'MPT_일정한 소리 크기', 'MPT_발성 시간', 'MPT_일정한 소리 높낮이'
+        ],
+        'ddk': [
+            'DDK_반복 횟수', 'DDK_반복 규칙성', 'DDK_반복 길이', 'DDK_음절 쉼 횟수',
+            'DDK_음절 쉼 시간', 'DDK_일정한 음절 쉼 시간', 'DDK_자음 정확도', 'DDK_모음 정확도'
+        ],
+        'paragraph': [
+            '문단읽기_소리 높낮이', '문단읽기_소리 크기', '문단읽기_일정한 소리 크기',
+            '문단읽기_목소리 떨림', '문단읽기_음량 변동', '문단읽기_소리 선명도',
+            '문단읽기_일정한 소리 높낮이', '문단읽기_말 속도', '문단읽기_발음 속도',
+            '문단읽기_부적절한 쉼', '문단읽기_쉼 횟수', '문단읽기_쉼 길이', '문단읽기_발음 정확도'
+        ],
+        'word': [
+            '단어읽기_자음 정확도', '단어읽기_모음 정확도'
+        ]
+    }
+
+    # 메타데이터 컬럼
+    METADATA_COLS = ['ID', 'ID_normalized', 'evaluator', 'severity']
+
+    def __init__(self, csv_path):
+        """
+        Args:
+            csv_path: 임상 평가 점수 CSV 파일 경로
+        """
+        self.csv_path = Path(csv_path)
+        self.df = None
+        self.feature_cols = None
+        self._load()
+
+    def _load(self):
+        """CSV 파일 로드 및 특징 컬럼 식별"""
+        if not self.csv_path.exists():
+            raise FileNotFoundError(f"임상 평가 CSV 파일을 찾을 수 없습니다: {self.csv_path}")
+
+        self.df = pd.read_csv(self.csv_path)
+
+        # 특징 컬럼 식별 (메타데이터 및 agreement/n 컬럼 제외)
+        self.feature_cols = [
+            col for col in self.df.columns
+            if col not in self.METADATA_COLS
+            and not col.endswith('_agreement')
+            and not col.endswith('_n')
+        ]
+        print(f"[Clinical] 로드 완료: {len(self.df)} 화자, {len(self.feature_cols)}개 피쳐")
+
+    def get_features(self, speaker_id, task_group=None):
+        """
+        화자별 임상 피쳐 반환
+
+        Args:
+            speaker_id: 화자 ID (ID_normalized 기준)
+            task_group: 태스크 그룹 ('mpt', 'ddk', 'paragraph', 'word', None=전체)
+
+        Returns:
+            np.ndarray: 임상 피쳐 벡터 또는 None
+        """
+        row = self.df[self.df['ID_normalized'] == speaker_id]
+        if len(row) == 0:
+            return None
+
+        if task_group and task_group in self.TASK_FEATURES:
+            cols = self.TASK_FEATURES[task_group]
+        else:
+            cols = self.feature_cols
+
+        features = row[cols].values[0]
+        return features.astype(np.float32)
+
+    def get_features_dict(self, speaker_ids, task_group=None):
+        """
+        여러 화자의 임상 피쳐를 딕셔너리로 반환
+
+        Args:
+            speaker_ids: 화자 ID 리스트
+            task_group: 태스크 그룹
+
+        Returns:
+            dict: {speaker_id: features} 형태의 딕셔너리
+        """
+        result = {}
+        for speaker_id in speaker_ids:
+            features = self.get_features(speaker_id, task_group)
+            if features is not None:
+                result[speaker_id] = features
+        return result
+
+    def get_task_group_features_dict(self, speaker_ids, task_group='paragraph'):
+        """
+        태스크 그룹별 임상 피쳐 딕셔너리 반환
+
+        Args:
+            speaker_ids: 화자 ID 리스트
+            task_group: 'paragraph', 'word', 'ddk', 'mpt'
+
+        Returns:
+            dict: {speaker_id: features} 형태의 딕셔너리
+        """
+        return self.get_features_dict(speaker_ids, task_group=task_group)
+
+    @property
+    def n_features(self):
+        """전체 임상 피쳐 수"""
+        return len(self.feature_cols)
+
+    def get_task_n_features(self, task_group):
+        """태스크별 임상 피쳐 수"""
+        if task_group in self.TASK_FEATURES:
+            return len(self.TASK_FEATURES[task_group])
+        return self.n_features
+
+
 def load_speaker_splits(data_home):
     """
     complete_files JSON에서 train/valid/test 화자 목록 로드
@@ -580,6 +699,57 @@ def compute_silhouette(embeddings, severities):
     return {'silhouette': score}
 
 
+def compute_clinical_correlation(embeddings, clinical_features):
+    """
+    임베딩 거리와 임상 피쳐 거리 간의 Spearman 상관계수 계산
+
+    높은 상관계수 = 임베딩이 임상 평가 점수와 유사한 화자 관계를 반영함
+
+    Args:
+        embeddings: (N, D) 임베딩 행렬
+        clinical_features: (N, F) 임상 피쳐 행렬 또는 리스트
+
+    Returns:
+        dict: Spearman 상관계수 및 p-value
+    """
+    if clinical_features is None or len(clinical_features) < 3:
+        return {'clinical_corr': 0.0, 'clinical_pval': 1.0}
+
+    # 유효한 임상 피쳐만 필터링 (None이 아니고 NaN이 아닌 것)
+    valid_mask = []
+    for c in clinical_features:
+        if c is None:
+            valid_mask.append(False)
+        elif isinstance(c, np.ndarray):
+            valid_mask.append(not np.isnan(c).all())
+        else:
+            valid_mask.append(True)
+
+    if sum(valid_mask) < 3:
+        return {'clinical_corr': 0.0, 'clinical_pval': 1.0}
+
+    valid_embeddings = embeddings[valid_mask]
+    valid_clinical = np.stack([c for c, v in zip(clinical_features, valid_mask) if v])
+
+    # NaN 값을 평균으로 대체
+    col_means = np.nanmean(valid_clinical, axis=0)
+    for i in range(valid_clinical.shape[1]):
+        mask = np.isnan(valid_clinical[:, i])
+        valid_clinical[mask, i] = col_means[i]
+
+    # 거리 행렬 계산
+    emb_distances = pdist(valid_embeddings, metric='cosine')
+    clinical_distances = pdist(valid_clinical, metric='euclidean')
+
+    # Spearman 상관계수
+    corr, pval = spearmanr(emb_distances, clinical_distances)
+
+    return {
+        'clinical_corr': corr if not np.isnan(corr) else 0.0,
+        'clinical_pval': pval if not np.isnan(pval) else 1.0
+    }
+
+
 def compute_egemaps_correlation(embeddings, egemaps_features):
     """
     임베딩 거리와 eGeMAPS 거리 간의 Spearman 상관계수 계산
@@ -739,8 +909,9 @@ def visualize_embeddings(embeddings, severities, egemaps_features, name, output_
         return None
 
 
-def evaluate_embeddings(embeddings, severities, name, egemaps_features=None, output_dir=None):
-    """임베딩 평가 - eGeMAPS 상관 분석 중심"""
+def evaluate_embeddings(embeddings, severities, name, egemaps_features=None,
+                        clinical_features=None, output_dir=None):
+    """임베딩 평가 - eGeMAPS 및 임상 피쳐 상관 분석"""
     print(f"\n{'='*60}")
     print(f"  {name}")
     print(f"{'='*60}")
@@ -755,6 +926,12 @@ def evaluate_embeddings(embeddings, severities, name, egemaps_features=None, out
     print(f"    Top-K 일치율 (eGeMAPS):")
     for k, v in topk_overlap_results.items():
         print(f"      {k}: {v:.4f}")
+
+    # ===== 임상 피쳐 상관 분석 =====
+    clinical_corr_results = compute_clinical_correlation(embeddings, clinical_features)
+    if clinical_features is not None:
+        print(f"\n  [임상 평가 반영도]")
+        print(f"    임상 피쳐 거리 상관: {clinical_corr_results['clinical_corr']:.4f} (p={clinical_corr_results['clinical_pval']:.4f})")
 
     # ===== 보조 지표: 심각도 기반 =====
     print(f"\n  [심각도 기반 - 보조 지표]")
@@ -786,6 +963,8 @@ def evaluate_embeddings(embeddings, severities, name, egemaps_features=None, out
         # 주요 지표
         **egemaps_corr_results,
         **topk_overlap_results,
+        # 임상 피쳐 상관
+        **clinical_corr_results,
         # 보조 지표
         **precision_results,
         **ratio_results,
@@ -1004,6 +1183,10 @@ def main():
     print("\neGeMAPS 특징 로딩 중...")
     egemaps_loader = EgemapsLoader(egemaps_csv_path)
 
+    # 임상 피쳐 로더 초기화
+    print("\n임상 피쳐 로딩 중...")
+    clinical_loader = ClinicalFeaturesLoader(csv_path)
+
     # CSV에서 화자 정보 로드
     df = pd.read_csv(csv_path)
     print(f"\n화자 정보:")
@@ -1149,6 +1332,25 @@ def main():
             egemaps_dict = egemaps_loader.get_speaker_features_dict(speaker_ids, aggregate='mean')
             egemaps_by_task['fused'] = [egemaps_dict.get(sid) for sid in speaker_ids]
 
+        # 임상 피쳐 매핑 (태스크 그룹별)
+        print(f"\n임상 피쳐 매핑 중 (태스크 그룹별)...")
+        clinical_by_task = {}
+        task_groups = ['paragraph', 'word', 'ddk', 'mpt']
+
+        for task_group in task_groups:
+            clinical_dict = clinical_loader.get_task_group_features_dict(speaker_ids, task_group=task_group)
+            clinical_features = [clinical_dict.get(sid) for sid in speaker_ids]
+            clinical_by_task[task_group] = clinical_features
+            valid_count = sum(1 for c in clinical_features if c is not None)
+            n_features = clinical_loader.get_task_n_features(task_group)
+            print(f"  - {task_group.upper()}: {valid_count}/{len(clinical_features)} 유효 ({n_features}개 피쳐)")
+
+        # Fused 임베딩용: 전체 임상 피쳐 사용
+        clinical_dict = clinical_loader.get_features_dict(speaker_ids)
+        clinical_by_task['fused'] = [clinical_dict.get(sid) for sid in speaker_ids]
+        valid_count = sum(1 for c in clinical_by_task['fused'] if c is not None)
+        print(f"  - FUSED: {valid_count}/{len(speaker_ids)} 유효 ({clinical_loader.n_features}개 전체 피쳐)")
+
         # 시각화 출력 디렉토리
         output_dir = PROJECT_ROOT / args.output_dir if args.visualize else None
         if output_dir:
@@ -1169,6 +1371,7 @@ def main():
                 results['severities'],
                 f"Pre-Attention ({task.upper()})",
                 egemaps_features=egemaps_by_task[task],
+                clinical_features=clinical_by_task[task],
                 output_dir=output_dir
             )
             all_results.append(result)
@@ -1185,6 +1388,7 @@ def main():
             results['severities'],
             "Pre-Attention (결합, 1024차원)",
             egemaps_features=egemaps_by_task['fused'],
+            clinical_features=clinical_by_task['fused'],
             output_dir=output_dir
         )
         all_results.append(result)
@@ -1200,6 +1404,7 @@ def main():
                 results['severities'],
                 f"Post-Attention ({task.upper()})",
                 egemaps_features=egemaps_by_task[task],
+                clinical_features=clinical_by_task[task],
                 output_dir=output_dir
             )
             all_results.append(result)
@@ -1214,6 +1419,7 @@ def main():
             results['severities'],
             "Fused Embedding (1024차원)",
             egemaps_features=egemaps_by_task['fused'],
+            clinical_features=clinical_by_task['fused'],
             output_dir=output_dir
         )
         all_results.append(result)
@@ -1223,6 +1429,7 @@ def main():
             results['severities'],
             "Fused Features (256차원)",
             egemaps_features=egemaps_by_task['fused'],
+            clinical_features=clinical_by_task['fused'],
             output_dir=output_dir
         )
         all_results.append(result)
@@ -1235,15 +1442,16 @@ def main():
         # eGeMAPS 상관계수 기준 정렬 (높을수록 좋음)
         sorted_results = sorted(all_results, key=lambda x: x.get('egemaps_corr', 0), reverse=True)
 
-        # 주요 지표: eGeMAPS 상관, Top-K 일치율
-        print(f"\n{'임베딩':<35} {'차원':>6} {'eGeMAPS':>10} {'Top3':>8} {'Top5':>8} {'P@5':>8}")
-        print("-" * 85)
+        # 주요 지표: eGeMAPS 상관, 임상 상관, Top-K 일치율
+        print(f"\n{'임베딩':<35} {'차원':>6} {'eGeMAPS':>10} {'임상피쳐':>10} {'Top3':>8} {'Top5':>8} {'P@5':>8}")
+        print("-" * 95)
 
         for r in sorted_results:
             egemaps_corr = r.get('egemaps_corr', 0)
+            clinical_corr = r.get('clinical_corr', 0)
             top3_overlap = r.get('TopK_Overlap@3', 0)
             top5_overlap = r.get('TopK_Overlap@5', 0)
-            print(f"{r['name']:<35} {r['dim']:>6} {egemaps_corr:>10.4f} {top3_overlap:>8.4f} {top5_overlap:>8.4f} {r.get('P@5', 0):>8.4f}")
+            print(f"{r['name']:<35} {r['dim']:>6} {egemaps_corr:>10.4f} {clinical_corr:>10.4f} {top3_overlap:>8.4f} {top5_overlap:>8.4f} {r.get('P@5', 0):>8.4f}")
 
         # 최적 임베딩 추천
         best = sorted_results[0]
@@ -1251,6 +1459,7 @@ def main():
         print(f"  추천 임베딩: {best['name']}")
         print(f"  [주요 지표]")
         print(f"  - eGeMAPS 상관계수: {best.get('egemaps_corr', 0):.4f} (임베딩-음성특성 거리 상관)")
+        print(f"  - 임상 피쳐 상관계수: {best.get('clinical_corr', 0):.4f} (임베딩-임상평가 거리 상관)")
         top3 = best.get('TopK_Overlap@3', 0)
         top5 = best.get('TopK_Overlap@5', 0)
         if top3 > 0 or top5 > 0:
@@ -1271,6 +1480,7 @@ def main():
         # Pre-Attention PARAGRAPH 임베딩 사용
         representative_embedding = results['pre_attention']['paragraph']
         representative_egemaps = egemaps_by_task['paragraph']
+        representative_clinical = clinical_by_task['paragraph']
 
         splits_to_evaluate = ['train', 'valid', 'test']
         split_results_summary = {}
@@ -1287,6 +1497,7 @@ def main():
             split_embeddings = representative_embedding[split_indices]
             split_severities = [results['severities'][i] for i in split_indices]
             split_egemaps = [representative_egemaps[i] for i in split_indices]
+            split_clinical = [representative_clinical[i] for i in split_indices]
             split_speaker_ids = [results['speaker_ids'][i] for i in split_indices]
 
             print(f"\n{'='*60}")
@@ -1307,6 +1518,7 @@ def main():
                 split_severities,
                 f"{split_name.upper()} - Pre-Attention (PARAGRAPH)",
                 egemaps_features=split_egemaps,
+                clinical_features=split_clinical,
                 output_dir=None  # Split별 시각화는 생략
             )
 
@@ -1317,18 +1529,19 @@ def main():
         print("  Split별 성능 요약 (Pre-Attention PARAGRAPH 기준)")
         print("=" * 80)
 
-        print(f"\n{'Split':<10} {'화자수':>8} {'eGeMAPS':>10} {'Top3':>8} {'Top5':>8} {'P@5':>8}")
-        print("-" * 60)
+        print(f"\n{'Split':<10} {'화자수':>8} {'eGeMAPS':>10} {'임상피쳐':>10} {'Top3':>8} {'Top5':>8} {'P@5':>8}")
+        print("-" * 70)
 
         for split_name in splits_to_evaluate:
             if split_name in split_results_summary:
                 r = split_results_summary[split_name]
                 n_speakers = len([s for s in results['splits'] if s == split_name])
                 egemaps_corr = r.get('egemaps_corr', 0)
+                clinical_corr = r.get('clinical_corr', 0)
                 top3 = r.get('TopK_Overlap@3', 0)
                 top5 = r.get('TopK_Overlap@5', 0)
                 p5 = r.get('P@5', 0)
-                print(f"{split_name.upper():<10} {n_speakers:>8} {egemaps_corr:>10.4f} {top3:>8.4f} {top5:>8.4f} {p5:>8.4f}")
+                print(f"{split_name.upper():<10} {n_speakers:>8} {egemaps_corr:>10.4f} {clinical_corr:>10.4f} {top3:>8.4f} {top5:>8.4f} {p5:>8.4f}")
 
         print("=" * 80)
 
