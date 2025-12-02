@@ -11,6 +11,9 @@ import os
 import sys
 import json
 import argparse
+import pickle
+import hashlib
+from pathlib import Path
 import pandas as pd
 import numpy as np
 import torch
@@ -27,6 +30,61 @@ from training.multi_task_fusion.multi_level_retrieval.whisper_multitask_retrieva
 from training.multi_task_fusion.multi_level_retrieval.retrieval_utils import (
     EmbeddingDatabase, compute_spearman_correlation
 )
+
+# 프로젝트 루트 및 캐시 디렉토리
+PROJECT_ROOT = Path(__file__).parent.parent
+CACHE_DIR = PROJECT_ROOT / 'cache' / 'retrieval_embeddings'
+
+
+def get_cache_key(checkpoint_path: str, data_home: str) -> str:
+    """
+    캐시 키 생성
+
+    Args:
+        checkpoint_path: 체크포인트 경로
+        data_home: 데이터 홈 경로
+
+    Returns:
+        str: 캐시 파일명
+    """
+    ckpt_path = Path(checkpoint_path)
+    if ckpt_path.exists():
+        ckpt_mtime = ckpt_path.stat().st_mtime
+    else:
+        ckpt_mtime = 0
+
+    key_str = f"{checkpoint_path}|{data_home}|{ckpt_mtime}"
+    key_hash = hashlib.md5(key_str.encode()).hexdigest()[:12]
+
+    ckpt_name = ckpt_path.stem if ckpt_path.exists() else "unknown"
+    cache_name = f"retrieval_emb_{ckpt_name}_{key_hash}.pkl"
+
+    return cache_name
+
+
+def save_embeddings_cache(data: dict, cache_path: Path):
+    """임베딩 결과를 캐시 파일로 저장"""
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(cache_path, 'wb') as f:
+        pickle.dump(data, f)
+
+    print(f"   캐시 저장됨: {cache_path}")
+
+
+def load_embeddings_cache(cache_path: Path) -> dict:
+    """캐시 파일에서 임베딩 결과 로드"""
+    if not cache_path.exists():
+        return None
+
+    try:
+        with open(cache_path, 'rb') as f:
+            data = pickle.load(f)
+        print(f"   캐시 로드됨: {cache_path}")
+        return data
+    except Exception as e:
+        print(f"   캐시 로드 실패: {e}")
+        return None
 
 
 def load_clinical_items(csv_path: str) -> pd.DataFrame:
@@ -228,9 +286,17 @@ def evaluate_retrieval(index_db: EmbeddingDatabase, query_embeddings: dict,
                        query_severities: dict, clinical_df: pd.DataFrame,
                        top_k_list=[1, 3, 5, 10]):
     """검색 성능 평가"""
+    # 태스크 이름 매핑 (임베딩 태스크명 -> 임상 태스크명)
+    task_mapping = {
+        'ddk': 'ddk',
+        'mpt': 'mpt',
+        'paragraph': 'paragraph',
+        'word': 'word'
+    }
+
     results = {
         'spearman_overall': [],
-        'spearman_by_task': defaultdict(list),
+        'spearman_by_task': {task: [] for task in task_mapping.keys()},
         'precision_at_k': {k: [] for k in top_k_list},
         'precision_same_severity_at_k': {k: [] for k in top_k_list}
     }
@@ -245,21 +311,38 @@ def evaluate_retrieval(index_db: EmbeddingDatabase, query_embeddings: dict,
             query_embs, top_k=max(top_k_list)
         )
 
-        # 임상 유사도 계산
-        clinical_sims = []
-        embedding_sims = []
+        # 임상 유사도 계산 (전체 및 태스크별)
+        clinical_sims_overall = []
+        embedding_sims_overall = []
+        clinical_sims_by_task = {task: [] for task in task_mapping.keys()}
+        embedding_sims_by_task = {task: [] for task in task_mapping.keys()}
 
         for idx, retrieved_id in enumerate(retrieved_ids):
             clin_sim = compute_clinical_similarity(clinical_df, query_id, retrieved_id)
-            if clin_sim and 'overall' in clin_sim:
-                clinical_sims.append(clin_sim['overall'])
-                embedding_sims.append(similarities[idx])
+            if clin_sim:
+                # 전체 유사도
+                if 'overall' in clin_sim:
+                    clinical_sims_overall.append(clin_sim['overall'])
+                    embedding_sims_overall.append(similarities[idx])
 
-        # Spearman 상관계수
-        if len(clinical_sims) >= 3:
-            corr, _ = spearmanr(embedding_sims, clinical_sims)
+                # 태스크별 유사도
+                for emb_task, clin_task in task_mapping.items():
+                    if clin_task in clin_sim and emb_task in task_sims:
+                        clinical_sims_by_task[emb_task].append(clin_sim[clin_task])
+                        embedding_sims_by_task[emb_task].append(task_sims[emb_task][idx])
+
+        # 전체 Spearman 상관계수
+        if len(clinical_sims_overall) >= 3:
+            corr, _ = spearmanr(embedding_sims_overall, clinical_sims_overall)
             if not np.isnan(corr):
                 results['spearman_overall'].append(corr)
+
+        # 태스크별 Spearman 상관계수
+        for task in task_mapping.keys():
+            if len(clinical_sims_by_task[task]) >= 3:
+                corr, _ = spearmanr(embedding_sims_by_task[task], clinical_sims_by_task[task])
+                if not np.isnan(corr):
+                    results['spearman_by_task'][task].append(corr)
 
         # Precision@K (심각도 기반) - 쿼리 심각도는 query_severities에서 조회
         query_severity = query_severities.get(query_id)
@@ -275,6 +358,16 @@ def evaluate_retrieval(index_db: EmbeddingDatabase, query_embeddings: dict,
         'spearman_overall': np.mean(results['spearman_overall']) if results['spearman_overall'] else 0.0,
         'spearman_std': np.std(results['spearman_overall']) if results['spearman_overall'] else 0.0,
     }
+
+    # 태스크별 상관계수 평균
+    final_results['spearman_by_task'] = {}
+    for task in task_mapping.keys():
+        values = results['spearman_by_task'][task]
+        final_results['spearman_by_task'][task] = {
+            'mean': np.mean(values) if values else 0.0,
+            'std': np.std(values) if values else 0.0,
+            'n': len(values)
+        }
 
     for k in top_k_list:
         values = results['precision_same_severity_at_k'][k]
@@ -295,6 +388,8 @@ def main():
     parser.add_argument('--max_word_windows', type=int, default=10)
     parser.add_argument('--output_dir', type=str, default='evaluation_results')
     parser.add_argument('--device', type=str, default='cuda')
+    parser.add_argument('--use_cache', action='store_true',
+                        help='임베딩 캐시 사용 (재실행 시 속도 향상)')
 
     args = parser.parse_args()
 
@@ -348,58 +443,85 @@ def main():
     # 4. 데이터셋 로드 및 임베딩 추출
     print("\n4. 데이터셋 로드 및 임베딩 추출...")
 
-    # 경로 설정
-    paragraph_windows_base = os.path.join(AUDIO_DATA_HOME, "split/006_windows")
-    word_segments_base = os.path.join(AUDIO_DATA_HOME, "split/009_windows")
-    complete_files_base = os.path.join(AUDIO_DATA_HOME, "split/complete_files")
-    metadata_path = os.path.join(AUDIO_DATA_HOME, "split/speaker_metadata_v1.9.2.json")
+    # 캐시 경로 설정
+    cache_key = get_cache_key(args.ckpt_path, AUDIO_DATA_HOME)
+    cache_path = CACHE_DIR / cache_key
 
-    # Train 데이터셋 (인덱스용)
-    print("   Train 데이터셋 로드 및 임베딩 추출...")
-    train_dataset = MultiTaskAllTasksDataset(
-        os.path.join(paragraph_windows_base, "train_006_windows_complete.json"),
-        os.path.join(word_segments_base, "train_009_windows_complete.json"),
-        os.path.join(complete_files_base, "train_complete_files_v1.9.2.json"),
-        metadata_path, AUDIO_DATA_HOME,
-        max_paragraph_segments=args.max_paragraph_segments,
-        max_word_windows=args.max_word_windows
-    )
+    # 캐시 사용 시도
+    cached_data = None
+    if args.use_cache:
+        cached_data = load_embeddings_cache(cache_path)
 
-    def collate_fn(batch):
-        paragraph_audios_list = [item[0] for item in batch]
-        word_audios_list = [item[1] for item in batch]
-        ddk_audios = [item[2] for item in batch]
-        mpt_audios = [item[3] for item in batch]
-        severities = torch.tensor([item[4] for item in batch], dtype=torch.long)
-        speaker_ids = [item[5] for item in batch]
-        return paragraph_audios_list, word_audios_list, ddk_audios, mpt_audios, severities, speaker_ids
+    if cached_data is not None:
+        # 캐시에서 로드
+        train_embeddings = cached_data['train_embeddings']
+        train_severities = cached_data['train_severities']
+        test_embeddings = cached_data['test_embeddings']
+        test_severities = cached_data['test_severities']
+        print(f"   캐시에서 임베딩 로드 완료: Train {len(train_embeddings)}명, Test {len(test_embeddings)}명")
+    else:
+        # 경로 설정
+        paragraph_windows_base = os.path.join(AUDIO_DATA_HOME, "split/006_windows")
+        word_segments_base = os.path.join(AUDIO_DATA_HOME, "split/009_windows")
+        complete_files_base = os.path.join(AUDIO_DATA_HOME, "split/complete_files")
+        metadata_path = os.path.join(AUDIO_DATA_HOME, "split/speaker_metadata_v1.9.2.json")
 
-    train_loader = DataLoader(
-        train_dataset, batch_size=args.batch_size, shuffle=False,
-        num_workers=4, collate_fn=collate_fn
-    )
+        # Train 데이터셋 (인덱스용)
+        print("   Train 데이터셋 로드 및 임베딩 추출...")
+        train_dataset = MultiTaskAllTasksDataset(
+            os.path.join(paragraph_windows_base, "train_006_windows_complete.json"),
+            os.path.join(word_segments_base, "train_009_windows_complete.json"),
+            os.path.join(complete_files_base, "train_complete_files_v1.9.2.json"),
+            metadata_path, AUDIO_DATA_HOME,
+            max_paragraph_segments=args.max_paragraph_segments,
+            max_word_windows=args.max_word_windows
+        )
 
-    train_embeddings, train_severities = extract_embeddings(model, train_loader, args.device)
-    print(f"   Train 임베딩 추출 완료: {len(train_embeddings)}명")
+        def collate_fn(batch):
+            paragraph_audios_list = [item[0] for item in batch]
+            word_audios_list = [item[1] for item in batch]
+            ddk_audios = [item[2] for item in batch]
+            mpt_audios = [item[3] for item in batch]
+            severities = torch.tensor([item[4] for item in batch], dtype=torch.long)
+            speaker_ids = [item[5] for item in batch]
+            return paragraph_audios_list, word_audios_list, ddk_audios, mpt_audios, severities, speaker_ids
 
-    # Test 데이터셋 (쿼리용)
-    print("   Test 데이터셋 로드 및 임베딩 추출...")
-    test_dataset = MultiTaskAllTasksDataset(
-        os.path.join(paragraph_windows_base, "test_006_windows_complete.json"),
-        os.path.join(word_segments_base, "test_009_windows_complete.json"),
-        os.path.join(complete_files_base, "test_complete_files_v1.9.2.json"),
-        metadata_path, AUDIO_DATA_HOME,
-        max_paragraph_segments=args.max_paragraph_segments,
-        max_word_windows=args.max_word_windows
-    )
+        train_loader = DataLoader(
+            train_dataset, batch_size=args.batch_size, shuffle=False,
+            num_workers=4, collate_fn=collate_fn
+        )
 
-    test_loader = DataLoader(
-        test_dataset, batch_size=args.batch_size, shuffle=False,
-        num_workers=4, collate_fn=collate_fn
-    )
+        train_embeddings, train_severities = extract_embeddings(model, train_loader, args.device)
+        print(f"   Train 임베딩 추출 완료: {len(train_embeddings)}명")
 
-    test_embeddings, test_severities = extract_embeddings(model, test_loader, args.device)
-    print(f"   Test 임베딩 추출 완료: {len(test_embeddings)}명")
+        # Test 데이터셋 (쿼리용)
+        print("   Test 데이터셋 로드 및 임베딩 추출...")
+        test_dataset = MultiTaskAllTasksDataset(
+            os.path.join(paragraph_windows_base, "test_006_windows_complete.json"),
+            os.path.join(word_segments_base, "test_009_windows_complete.json"),
+            os.path.join(complete_files_base, "test_complete_files_v1.9.2.json"),
+            metadata_path, AUDIO_DATA_HOME,
+            max_paragraph_segments=args.max_paragraph_segments,
+            max_word_windows=args.max_word_windows
+        )
+
+        test_loader = DataLoader(
+            test_dataset, batch_size=args.batch_size, shuffle=False,
+            num_workers=4, collate_fn=collate_fn
+        )
+
+        test_embeddings, test_severities = extract_embeddings(model, test_loader, args.device)
+        print(f"   Test 임베딩 추출 완료: {len(test_embeddings)}명")
+
+        # 캐시 저장
+        if args.use_cache:
+            cache_data = {
+                'train_embeddings': train_embeddings,
+                'train_severities': train_severities,
+                'test_embeddings': test_embeddings,
+                'test_severities': test_severities
+            }
+            save_embeddings_cache(cache_data, cache_path)
 
     # 5. 검색 데이터베이스 구축 (Train ∩ Clinical만 사용)
     print("\n5. 검색 데이터베이스 구축 (Train ∩ Clinical)...")
@@ -438,6 +560,17 @@ def main():
     print("=" * 60)
     print(f"\nSpearman 상관계수 (임베딩 유사도 vs 임상 유사도):")
     print(f"  Overall: {results['spearman_overall']:.4f} (±{results['spearman_std']:.4f})")
+
+    # 태스크별 상관계수 출력
+    if 'spearman_by_task' in results:
+        print(f"\n  태스크별 상관계수:")
+        task_labels = {'ddk': 'DDK', 'mpt': 'MPT', 'paragraph': '문단읽기', 'word': '단어읽기'}
+        for task, stats in results['spearman_by_task'].items():
+            label = task_labels.get(task, task)
+            if stats['n'] > 0:
+                print(f"    {label:8s}: {stats['mean']:.4f} (±{stats['std']:.4f}, n={stats['n']})")
+            else:
+                print(f"    {label:8s}: N/A (데이터 부족)")
 
     print(f"\nPrecision@K (동일 심각도 검색):")
     for k in [1, 3, 5, 10]:
