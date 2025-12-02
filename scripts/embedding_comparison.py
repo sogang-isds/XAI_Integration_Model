@@ -244,7 +244,7 @@ class ClinicalFeaturesLoader:
     }
 
     # 메타데이터 컬럼
-    METADATA_COLS = ['ID', 'ID_normalized', 'evaluator', 'severity']
+    METADATA_COLS = ['ID', 'evaluator', 'severity']
 
     def __init__(self, csv_path):
         """
@@ -277,13 +277,13 @@ class ClinicalFeaturesLoader:
         화자별 임상 피쳐 반환
 
         Args:
-            speaker_id: 화자 ID (ID_normalized 기준)
+            speaker_id: 화자 ID
             task_group: 태스크 그룹 ('mpt', 'ddk', 'paragraph', 'word', None=전체)
 
         Returns:
             np.ndarray: 임상 피쳐 벡터 또는 None
         """
-        row = self.df[self.df['ID_normalized'] == speaker_id]
+        row = self.df[self.df['ID'] == speaker_id]
         if len(row) == 0:
             return None
 
