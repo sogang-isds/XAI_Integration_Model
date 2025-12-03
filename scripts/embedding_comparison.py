@@ -1716,13 +1716,9 @@ def main():
         # 비교 실험 결과 저장
         all_results = []
 
-        # 전체 코퍼스 검색을 위한 설정
+        # Train 코퍼스 검색을 위한 설정
         # 심각도 딕셔너리 구축 (speaker_id -> severity)
         all_severities = {sid: sev for sid, sev in zip(results['speaker_ids'], results['severities'])}
-
-        # 전체 코퍼스 인덱스 (모든 화자)
-        all_indices = list(range(len(speaker_ids)))
-        n_total = len(all_indices)
 
         # Split별 인덱스 미리 계산
         split_indices_map = {
@@ -1730,10 +1726,15 @@ def main():
             for split_name in ['train', 'valid', 'test']
         }
 
-        print(f"\n전체 코퍼스 검색 설정:")
-        print(f"  - 전체 코퍼스: {n_total}명")
+        # Train 코퍼스 설정 (코퍼스는 Train만 사용)
+        train_indices = split_indices_map['train']
+        n_train = len(train_indices)
+        train_severities = {speaker_ids[i]: results['severities'][i] for i in train_indices}
+
+        print(f"\nTrain 코퍼스 검색 설정:")
+        print(f"  - Train 코퍼스: {n_train}명")
         for split_name, indices in split_indices_map.items():
-            print(f"  - {split_name.upper()}: {len(indices)}명")
+            print(f"  - {split_name.upper()} 쿼리: {len(indices)}명")
 
         # 1. Pre-Attention 임베딩 (태스크별 + 결합)
         print("\n" + "=" * 70)
@@ -1754,20 +1755,20 @@ def main():
             )
             all_results.append(result)
 
-            # Split별 평가 (전체 코퍼스에서 검색)
-            print(f"\n    [Split별 검색 거리 - {task.upper()}] (전체 코퍼스 {n_total}명에서 검색)")
+            # Split별 평가 (Train 코퍼스에서 검색)
+            print(f"\n    [Split별 검색 거리 - {task.upper()}] (Train 코퍼스 {n_train}명에서 검색)")
             print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
             print(f"    {'-'*90}")
 
-            # 전체 코퍼스 데이터 준비
-            corpus_emb = results['pre_attention'][task]
-            corpus_clinical = clinical_by_task[task]
-            corpus_ids = speaker_ids
+            # Train 코퍼스 데이터 준비 (코퍼스는 Train만 사용)
+            corpus_emb = results['pre_attention'][task][train_indices]
+            corpus_clinical = [clinical_by_task[task][i] for i in train_indices]
+            corpus_ids = [speaker_ids[i] for i in train_indices]
 
             for split_name in splits_to_evaluate:
                 split_indices = split_indices_map[split_name]
                 if len(split_indices) < 1:
-                    print(f"    {split_name.upper():<8} {0:>5} {n_total:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                    print(f"    {split_name.upper():<8} {0:>5} {n_train:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
                     continue
 
                 # 쿼리 데이터 추출
@@ -1775,15 +1776,15 @@ def main():
                 query_clinical = [clinical_by_task[task][i] for i in split_indices]
                 query_ids = [speaker_ids[i] for i in split_indices]
 
-                # 전체 코퍼스에서 검색
+                # Train 코퍼스에서 검색
                 retrieval_res = compute_retrieval_distances_with_corpus(
                     query_emb, query_clinical, query_ids,
                     corpus_emb, corpus_clinical, corpus_ids,
-                    query_severities=all_severities, corpus_severities=all_severities,
+                    query_severities=all_severities, corpus_severities=train_severities,
                     k_values=[3, 5]
                 )
 
-                print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_total:>5} | "
+                print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_train:>5} | "
                       f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
                       f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
 
@@ -1820,20 +1821,20 @@ def main():
             )
             all_results.append(result)
 
-            # Split별 평가 (전체 코퍼스에서 검색)
-            print(f"\n    [Split별 검색 거리 - {task.upper()}] (전체 코퍼스 {n_total}명에서 검색)")
+            # Split별 평가 (Train 코퍼스에서 검색)
+            print(f"\n    [Split별 검색 거리 - {task.upper()}] (Train 코퍼스 {n_train}명에서 검색)")
             print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
             print(f"    {'-'*90}")
 
-            # 전체 코퍼스 데이터 준비
-            corpus_emb = results['task_specific'][task]
-            corpus_clinical = clinical_by_task[task]
-            corpus_ids = speaker_ids
+            # Train 코퍼스 데이터 준비 (코퍼스는 Train만 사용)
+            corpus_emb = results['task_specific'][task][train_indices]
+            corpus_clinical = [clinical_by_task[task][i] for i in train_indices]
+            corpus_ids = [speaker_ids[i] for i in train_indices]
 
             for split_name in splits_to_evaluate:
                 split_indices = split_indices_map[split_name]
                 if len(split_indices) < 1:
-                    print(f"    {split_name.upper():<8} {0:>5} {n_total:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                    print(f"    {split_name.upper():<8} {0:>5} {n_train:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
                     continue
 
                 # 쿼리 데이터 추출
@@ -1841,15 +1842,15 @@ def main():
                 query_clinical = [clinical_by_task[task][i] for i in split_indices]
                 query_ids = [speaker_ids[i] for i in split_indices]
 
-                # 전체 코퍼스에서 검색
+                # Train 코퍼스에서 검색
                 retrieval_res = compute_retrieval_distances_with_corpus(
                     query_emb, query_clinical, query_ids,
                     corpus_emb, corpus_clinical, corpus_ids,
-                    query_severities=all_severities, corpus_severities=all_severities,
+                    query_severities=all_severities, corpus_severities=train_severities,
                     k_values=[3, 5]
                 )
 
-                print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_total:>5} | "
+                print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_train:>5} | "
                       f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
                       f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
 
@@ -1869,19 +1870,20 @@ def main():
         )
         all_results.append(result)
 
-        # Split별 평가 (전체 코퍼스에서 검색) - Fused Embedding
-        print(f"\n    [Split별 검색 거리 - FUSED EMBEDDING] (전체 코퍼스 {n_total}명에서 검색)")
+        # Split별 평가 (Train 코퍼스에서 검색) - Fused Embedding
+        print(f"\n    [Split별 검색 거리 - FUSED EMBEDDING] (Train 코퍼스 {n_train}명에서 검색)")
         print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
         print(f"    {'-'*90}")
 
-        # 전체 코퍼스 데이터 준비
-        corpus_emb_fused = results['fused_embedding']
-        corpus_clinical_fused = clinical_by_task['fused']
+        # Train 코퍼스 데이터 준비 (코퍼스는 Train만 사용)
+        corpus_emb_fused = results['fused_embedding'][train_indices]
+        corpus_clinical_fused = [clinical_by_task['fused'][i] for i in train_indices]
+        corpus_ids_fused = [speaker_ids[i] for i in train_indices]
 
         for split_name in splits_to_evaluate:
             split_indices = split_indices_map[split_name]
             if len(split_indices) < 1:
-                print(f"    {split_name.upper():<8} {0:>5} {n_total:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                print(f"    {split_name.upper():<8} {0:>5} {n_train:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
                 continue
 
             # 쿼리 데이터 추출
@@ -1889,15 +1891,15 @@ def main():
             query_clinical = [clinical_by_task['fused'][i] for i in split_indices]
             query_ids = [speaker_ids[i] for i in split_indices]
 
-            # 전체 코퍼스에서 검색
+            # Train 코퍼스에서 검색
             retrieval_res = compute_retrieval_distances_with_corpus(
                 query_emb, query_clinical, query_ids,
-                corpus_emb_fused, corpus_clinical_fused, speaker_ids,
-                query_severities=all_severities, corpus_severities=all_severities,
+                corpus_emb_fused, corpus_clinical_fused, corpus_ids_fused,
+                query_severities=all_severities, corpus_severities=train_severities,
                 k_values=[3, 5]
             )
 
-            print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_total:>5} | "
+            print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_train:>5} | "
                   f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
                   f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
 
@@ -1912,19 +1914,20 @@ def main():
         )
         all_results.append(result)
 
-        # Split별 평가 (전체 코퍼스에서 검색) - Fused Features
-        print(f"\n    [Split별 검색 거리 - FUSED FEATURES] (전체 코퍼스 {n_total}명에서 검색)")
+        # Split별 평가 (Train 코퍼스에서 검색) - Fused Features
+        print(f"\n    [Split별 검색 거리 - FUSED FEATURES] (Train 코퍼스 {n_train}명에서 검색)")
         print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
         print(f"    {'-'*90}")
 
-        # 전체 코퍼스 데이터 준비
-        corpus_emb_features = results['fused_features']
-        corpus_clinical_features = clinical_by_task['fused']
+        # Train 코퍼스 데이터 준비 (코퍼스는 Train만 사용)
+        corpus_emb_features = results['fused_features'][train_indices]
+        corpus_clinical_features = [clinical_by_task['fused'][i] for i in train_indices]
+        corpus_ids_features = [speaker_ids[i] for i in train_indices]
 
         for split_name in splits_to_evaluate:
             split_indices = split_indices_map[split_name]
             if len(split_indices) < 1:
-                print(f"    {split_name.upper():<8} {0:>5} {n_total:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                print(f"    {split_name.upper():<8} {0:>5} {n_train:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
                 continue
 
             # 쿼리 데이터 추출
@@ -1932,15 +1935,15 @@ def main():
             query_clinical = [clinical_by_task['fused'][i] for i in split_indices]
             query_ids = [speaker_ids[i] for i in split_indices]
 
-            # 전체 코퍼스에서 검색
+            # Train 코퍼스에서 검색
             retrieval_res = compute_retrieval_distances_with_corpus(
                 query_emb, query_clinical, query_ids,
-                corpus_emb_features, corpus_clinical_features, speaker_ids,
-                query_severities=all_severities, corpus_severities=all_severities,
+                corpus_emb_features, corpus_clinical_features, corpus_ids_features,
+                query_severities=all_severities, corpus_severities=train_severities,
                 k_values=[3, 5]
             )
 
-            print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_total:>5} | "
+            print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_train:>5} | "
                   f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
                   f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
 

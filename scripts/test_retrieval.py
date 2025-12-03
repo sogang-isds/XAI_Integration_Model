@@ -985,18 +985,21 @@ def main():
     all_severities.update(valid_severities)
     all_severities.update(test_severities)
 
+    # Train 코퍼스 크기 계산
+    n_train_corpus = len(train_speaker_ids)
+
     for task in tasks:
         print(f"\n  [{task_labels[task]}]")
         print(f"  {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
         print(f"  {'-'*90}")
 
-        # 전체 코퍼스 임베딩 및 임상 피쳐 구축
+        # Train 코퍼스 임베딩 및 임상 피쳐 구축 (코퍼스는 Train만 사용)
         corpus_emb_list = []
         corpus_clinical_list = []
         corpus_ids = []
-        for sid in all_speaker_ids:
-            if task in all_embeddings[sid]:
-                corpus_emb_list.append(all_embeddings[sid][task].numpy())
+        for sid in train_speaker_ids:
+            if task in train_embeddings[sid]:
+                corpus_emb_list.append(train_embeddings[sid][task].numpy())
                 corpus_clinical_list.append(clinical_loader.get_features(sid, task))
                 corpus_ids.append(sid)
 
@@ -1017,7 +1020,7 @@ def main():
                 train_retrieval = compute_retrieval_distances_with_corpus(
                     query_emb_array, query_clinical_list, query_ids,
                     corpus_emb_array, corpus_clinical_list, corpus_ids,
-                    query_severities=train_severities, corpus_severities=all_severities,
+                    query_severities=train_severities, corpus_severities=train_severities,
                     k_values=[3, 5]
                 )
                 print(f"  {'TRAIN':<8} {len(query_ids):>5} {len(corpus_ids):>5} | "
@@ -1039,7 +1042,7 @@ def main():
                 valid_retrieval = compute_retrieval_distances_with_corpus(
                     query_emb_array, query_clinical_list, query_ids,
                     corpus_emb_array, corpus_clinical_list, corpus_ids,
-                    query_severities=valid_severities, corpus_severities=all_severities,
+                    query_severities=valid_severities, corpus_severities=train_severities,
                     k_values=[3, 5]
                 )
                 print(f"  {'VALID':<8} {len(query_ids):>5} {len(corpus_ids):>5} | "
@@ -1050,7 +1053,7 @@ def main():
         else:
             print(f"  {'VALID':<8} {0:>5} {len(corpus_ids):>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
 
-        # Test 쿼리 → 전체 코퍼스 검색
+        # Test 쿼리 → Train 코퍼스 검색
         if len(test_speaker_ids) >= 1:
             query_emb_list = [test_embeddings[sid][task].numpy() for sid in test_speaker_ids if task in test_embeddings[sid]]
             query_clinical_list = [clinical_loader.get_features(sid, task) for sid in test_speaker_ids if task in test_embeddings[sid]]
@@ -1061,7 +1064,7 @@ def main():
                 test_retrieval = compute_retrieval_distances_with_corpus(
                     query_emb_array, query_clinical_list, query_ids,
                     corpus_emb_array, corpus_clinical_list, corpus_ids,
-                    query_severities=test_severities, corpus_severities=all_severities,
+                    query_severities=test_severities, corpus_severities=train_severities,
                     k_values=[3, 5]
                 )
                 print(f"  {'TEST':<8} {len(query_ids):>5} {len(corpus_ids):>5} | "
@@ -1099,12 +1102,12 @@ def main():
             return np.concatenate(task_features)
         return None
 
-    # 전체 코퍼스 Fused 임베딩 구축
+    # Train 코퍼스 Fused 임베딩 구축 (코퍼스는 Train만 사용)
     corpus_fused_embs = []
     corpus_fused_clinical = []
     corpus_fused_ids = []
-    for sid in all_speaker_ids:
-        fused_emb = get_fused_embedding(all_embeddings, sid, tasks)
+    for sid in train_speaker_ids:
+        fused_emb = get_fused_embedding(train_embeddings, sid, tasks)
         fused_clinical = get_fused_clinical(clinical_loader, sid, tasks)
         if fused_emb is not None and fused_clinical is not None:
             corpus_fused_embs.append(fused_emb)
@@ -1114,7 +1117,7 @@ def main():
     if len(corpus_fused_embs) >= 3:
         corpus_fused_emb_array = np.stack(corpus_fused_embs)
 
-        # Train Fused 쿼리 → 전체 코퍼스 검색
+        # Train Fused 쿼리 → Train 코퍼스 검색
         train_query_embs = []
         train_query_clinical = []
         train_query_ids = []
@@ -1131,7 +1134,7 @@ def main():
             train_fused_retrieval = compute_retrieval_distances_with_corpus(
                 train_query_emb_array, train_query_clinical, train_query_ids,
                 corpus_fused_emb_array, corpus_fused_clinical, corpus_fused_ids,
-                query_severities=train_severities, corpus_severities=all_severities,
+                query_severities=train_severities, corpus_severities=train_severities,
                 k_values=[3, 5]
             )
             print(f"  {'TRAIN':<8} {len(train_query_ids):>5} {len(corpus_fused_ids):>5} | "
@@ -1140,7 +1143,7 @@ def main():
         else:
             print(f"  {'TRAIN':<8} {0:>5} {len(corpus_fused_ids):>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
 
-        # Valid Fused 쿼리 → 전체 코퍼스 검색
+        # Valid Fused 쿼리 → Train 코퍼스 검색
         valid_query_embs = []
         valid_query_clinical = []
         valid_query_ids = []
@@ -1157,7 +1160,7 @@ def main():
             valid_fused_retrieval = compute_retrieval_distances_with_corpus(
                 valid_query_emb_array, valid_query_clinical, valid_query_ids,
                 corpus_fused_emb_array, corpus_fused_clinical, corpus_fused_ids,
-                query_severities=valid_severities, corpus_severities=all_severities,
+                query_severities=valid_severities, corpus_severities=train_severities,
                 k_values=[3, 5]
             )
             print(f"  {'VALID':<8} {len(valid_query_ids):>5} {len(corpus_fused_ids):>5} | "
@@ -1166,7 +1169,7 @@ def main():
         else:
             print(f"  {'VALID':<8} {0:>5} {len(corpus_fused_ids):>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
 
-        # Test Fused 쿼리 → 전체 코퍼스 검색
+        # Test Fused 쿼리 → Train 코퍼스 검색
         test_query_embs = []
         test_query_clinical = []
         test_query_ids = []
@@ -1183,7 +1186,7 @@ def main():
             test_fused_retrieval = compute_retrieval_distances_with_corpus(
                 test_query_emb_array, test_query_clinical, test_query_ids,
                 corpus_fused_emb_array, corpus_fused_clinical, corpus_fused_ids,
-                query_severities=test_severities, corpus_severities=all_severities,
+                query_severities=test_severities, corpus_severities=train_severities,
                 k_values=[3, 5]
             )
             print(f"  {'TEST':<8} {len(test_query_ids):>5} {len(corpus_fused_ids):>5} | "
