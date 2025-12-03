@@ -778,7 +778,7 @@ def compute_silhouette(embeddings, severities):
     return {'silhouette': score}
 
 
-def compute_clinical_correlation(embeddings, clinical_features):
+def compute_clinical_correlation(embeddings, clinical_features, verbose=True):
     """
     임베딩 거리와 임상 피쳐 거리 간의 Spearman 상관계수 계산
 
@@ -787,9 +787,10 @@ def compute_clinical_correlation(embeddings, clinical_features):
     Args:
         embeddings: (N, D) 임베딩 행렬
         clinical_features: (N, F) 임상 피쳐 행렬 또는 리스트
+        verbose: 거리 통계 출력 여부
 
     Returns:
-        dict: Spearman 상관계수 및 p-value
+        dict: Spearman 상관계수 및 p-value, 거리 통계
     """
     if clinical_features is None or len(clinical_features) < 3:
         return {'clinical_corr': 0.0, 'clinical_pval': 1.0}
@@ -820,13 +821,257 @@ def compute_clinical_correlation(embeddings, clinical_features):
     emb_distances = pdist(valid_embeddings, metric='cosine')
     clinical_distances = pdist(valid_clinical, metric='euclidean')
 
+    # 거리 통계 출력
+    if verbose:
+        print(f"\n    [거리 통계]")
+        print(f"      임베딩 거리 (cosine):  평균={np.mean(emb_distances):.4f}, "
+              f"std={np.std(emb_distances):.4f}, min={np.min(emb_distances):.4f}, max={np.max(emb_distances):.4f}")
+        print(f"      임상 피쳐 거리 (euclidean): 평균={np.mean(clinical_distances):.4f}, "
+              f"std={np.std(clinical_distances):.4f}, min={np.min(clinical_distances):.4f}, max={np.max(clinical_distances):.4f}")
+
     # Spearman 상관계수
     corr, pval = spearmanr(emb_distances, clinical_distances)
 
+    if verbose:
+        print(f"      Spearman 상관계수: {corr:.4f} (p={pval:.4f})")
+
     return {
         'clinical_corr': corr if not np.isnan(corr) else 0.0,
-        'clinical_pval': pval if not np.isnan(pval) else 1.0
+        'clinical_pval': pval if not np.isnan(pval) else 1.0,
+        'emb_dist_mean': float(np.mean(emb_distances)),
+        'emb_dist_std': float(np.std(emb_distances)),
+        'clinical_dist_mean': float(np.mean(clinical_distances)),
+        'clinical_dist_std': float(np.std(clinical_distances)),
+        'n_pairs': len(emb_distances)
     }
+
+
+def compute_retrieval_distances(embeddings, clinical_features, k_values=[3, 5]):
+    """
+    검색 기반 거리 통계 계산: 각 쿼리의 Top-K 검색 결과와의 거리 평균
+
+    Args:
+        embeddings: (N, D) 임베딩 행렬
+        clinical_features: (N, F) 임상 피쳐 행렬 또는 리스트
+        k_values: Top-K 값 리스트
+
+    Returns:
+        dict: Top-K별 임베딩 거리 및 임상 피쳐 MAE (항목별 절대 차이 평균)
+    """
+    from scipy.spatial.distance import cdist
+
+    if clinical_features is None or len(clinical_features) < 3:
+        return {f'retrieval_emb_dist@{k}': 0.0 for k in k_values} | \
+               {f'retrieval_clinical_mae@{k}': 0.0 for k in k_values}
+
+    # 유효한 임상 피쳐만 필터링
+    valid_mask = []
+    for c in clinical_features:
+        if c is None:
+            valid_mask.append(False)
+        elif isinstance(c, np.ndarray):
+            valid_mask.append(not np.isnan(c).all())
+        else:
+            valid_mask.append(True)
+
+    if sum(valid_mask) < 3:
+        return {f'retrieval_emb_dist@{k}': 0.0 for k in k_values} | \
+               {f'retrieval_clinical_mae@{k}': 0.0 for k in k_values}
+
+    valid_embeddings = embeddings[valid_mask]
+    valid_clinical = np.stack([c for c, v in zip(clinical_features, valid_mask) if v])
+
+    # NaN 값을 평균으로 대체
+    col_means = np.nanmean(valid_clinical, axis=0)
+    for i in range(valid_clinical.shape[1]):
+        mask = np.isnan(valid_clinical[:, i])
+        valid_clinical[mask, i] = col_means[i]
+
+    n_samples = len(valid_embeddings)
+    n_features = valid_clinical.shape[1]
+
+    # 전체 거리 행렬 계산 (N x N)
+    emb_dist_matrix = cdist(valid_embeddings, valid_embeddings, metric='cosine')
+    # MAE: cityblock(L1) / 피쳐 수 = 항목별 절대 차이의 평균
+    clinical_mae_matrix = cdist(valid_clinical, valid_clinical, metric='cityblock') / n_features
+
+    # 자기 자신과의 거리를 무한대로 설정 (검색에서 제외)
+    np.fill_diagonal(emb_dist_matrix, np.inf)
+
+    results = {}
+
+    for k in k_values:
+        if k >= n_samples:
+            k_actual = n_samples - 1
+        else:
+            k_actual = k
+
+        emb_dists_topk = []
+        clinical_mae_topk = []
+
+        for i in range(n_samples):
+            # 임베딩 거리 기준 Top-K 인덱스
+            topk_indices = np.argsort(emb_dist_matrix[i])[:k_actual]
+
+            # Top-K와의 임베딩 거리
+            emb_dists_topk.extend(emb_dist_matrix[i, topk_indices])
+
+            # Top-K와의 임상 피쳐 MAE
+            clinical_mae_topk.extend(clinical_mae_matrix[i, topk_indices])
+
+        results[f'retrieval_emb_dist@{k}'] = float(np.mean(emb_dists_topk))
+        results[f'retrieval_clinical_mae@{k}'] = float(np.mean(clinical_mae_topk))
+
+    return results
+
+
+def compute_retrieval_distances_with_corpus(
+    query_embeddings, query_clinical, query_ids,
+    corpus_embeddings, corpus_clinical, corpus_ids,
+    query_severities=None, corpus_severities=None,
+    k_values=[3, 5]
+):
+    """
+    전체 코퍼스에서 검색하는 거리 통계 및 Precision@K 계산 (학술적으로 올바른 방법)
+
+    Args:
+        query_embeddings: (N_query, D) 쿼리 임베딩 행렬
+        query_clinical: 쿼리 임상 피쳐 리스트
+        query_ids: 쿼리 화자 ID 리스트
+        corpus_embeddings: (N_corpus, D) 코퍼스 임베딩 행렬
+        corpus_clinical: 코퍼스 임상 피쳐 리스트
+        corpus_ids: 코퍼스 화자 ID 리스트
+        query_severities: {speaker_id: severity} 쿼리 심각도 딕셔너리
+        corpus_severities: {speaker_id: severity} 코퍼스 심각도 딕셔너리
+        k_values: Top-K 값 리스트
+
+    Returns:
+        dict: Top-K별 임베딩 거리, 임상 피쳐 MAE, Precision@K
+    """
+    from scipy.spatial.distance import cdist
+
+    if len(query_embeddings) < 1 or len(corpus_embeddings) < 1:
+        return {f'retrieval_emb_dist@{k}': 0.0 for k in k_values} | \
+               {f'retrieval_clinical_mae@{k}': 0.0 for k in k_values} | \
+               {f'precision@{k}': 0.0 for k in k_values} | \
+               {f'recall@{k}': 0.0 for k in k_values}
+
+    # 유효한 쿼리 필터링 (임상 피쳐가 있는 것만)
+    valid_query_mask = []
+    for c in query_clinical:
+        if c is None:
+            valid_query_mask.append(False)
+        elif isinstance(c, np.ndarray):
+            valid_query_mask.append(not np.isnan(c).all())
+        else:
+            valid_query_mask.append(True)
+
+    # 유효한 코퍼스 필터링
+    valid_corpus_mask = []
+    for c in corpus_clinical:
+        if c is None:
+            valid_corpus_mask.append(False)
+        elif isinstance(c, np.ndarray):
+            valid_corpus_mask.append(not np.isnan(c).all())
+        else:
+            valid_corpus_mask.append(True)
+
+    if sum(valid_query_mask) < 1 or sum(valid_corpus_mask) < 3:
+        return {f'retrieval_emb_dist@{k}': 0.0 for k in k_values} | \
+               {f'retrieval_clinical_mae@{k}': 0.0 for k in k_values} | \
+               {f'precision@{k}': 0.0 for k in k_values} | \
+               {f'recall@{k}': 0.0 for k in k_values}
+
+    valid_query_emb = query_embeddings[valid_query_mask]
+    valid_query_clinical = np.stack([c for c, v in zip(query_clinical, valid_query_mask) if v])
+    valid_query_ids = [sid for sid, v in zip(query_ids, valid_query_mask) if v]
+
+    valid_corpus_emb = corpus_embeddings[valid_corpus_mask]
+    valid_corpus_clinical = np.stack([c for c, v in zip(corpus_clinical, valid_corpus_mask) if v])
+    valid_corpus_ids = [sid for sid, v in zip(corpus_ids, valid_corpus_mask) if v]
+
+    n_query = len(valid_query_emb)
+    n_corpus = len(valid_corpus_emb)
+
+    # 임상 피쳐 NaN 처리
+    col_means = np.nanmean(valid_corpus_clinical, axis=0)
+    for i in range(valid_corpus_clinical.shape[1]):
+        mask = np.isnan(valid_corpus_clinical[:, i])
+        valid_corpus_clinical[mask, i] = col_means[i]
+        mask = np.isnan(valid_query_clinical[:, i])
+        valid_query_clinical[mask, i] = col_means[i]
+
+    n_features = valid_corpus_clinical.shape[1]
+
+    # 쿼리-코퍼스 거리 행렬 계산 (N_query x N_corpus)
+    emb_dist_matrix = cdist(valid_query_emb, valid_corpus_emb, metric='cosine')
+    clinical_mae_matrix = cdist(valid_query_clinical, valid_corpus_clinical, metric='cityblock') / n_features
+
+    # 자기 자신 검색 제외를 위한 마스킹
+    for i, qid in enumerate(valid_query_ids):
+        for j, cid in enumerate(valid_corpus_ids):
+            if qid == cid:
+                emb_dist_matrix[i, j] = np.inf
+
+    # 코퍼스 내 심각도별 개수 미리 계산 (Recall 계산용)
+    corpus_id_to_idx = {cid: idx for idx, cid in enumerate(valid_corpus_ids)}
+    corpus_severity_counts = {}
+    if corpus_severities is not None:
+        for cid in valid_corpus_ids:
+            sev = corpus_severities.get(cid)
+            if sev is not None:
+                corpus_severity_counts[sev] = corpus_severity_counts.get(sev, 0) + 1
+
+    results = {}
+
+    for k in k_values:
+        if k >= n_corpus:
+            k_actual = n_corpus - 1
+        else:
+            k_actual = k
+
+        emb_dists_topk = []
+        clinical_mae_topk = []
+        precision_scores = []
+        recall_scores = []
+
+        for i in range(n_query):
+            # 임베딩 거리 기준 Top-K 인덱스
+            topk_indices = np.argsort(emb_dist_matrix[i])[:k_actual]
+
+            # Top-K와의 임베딩 거리 (inf 제외)
+            valid_topk = [idx for idx in topk_indices if emb_dist_matrix[i, idx] != np.inf]
+            if len(valid_topk) == 0:
+                continue
+
+            emb_dists_topk.extend(emb_dist_matrix[i, valid_topk])
+            clinical_mae_topk.extend(clinical_mae_matrix[i, valid_topk])
+
+            # Precision@K, Recall@K (동일 심각도) 계산
+            if query_severities is not None and corpus_severities is not None:
+                query_id = valid_query_ids[i]
+                query_sev = query_severities.get(query_id)
+                if query_sev is not None:
+                    same_severity_count = 0
+                    for idx in valid_topk:
+                        corpus_id = valid_corpus_ids[idx]
+                        corpus_sev = corpus_severities.get(corpus_id)
+                        if corpus_sev == query_sev:
+                            same_severity_count += 1
+                    precision_scores.append(same_severity_count / len(valid_topk) if len(valid_topk) > 0 else 0.0)
+
+                    # Recall@K = 검색된 관련 문서 / 전체 관련 문서 (자기 자신 제외)
+                    total_relevant = corpus_severity_counts.get(query_sev, 0)
+                    if query_id in corpus_id_to_idx:
+                        total_relevant = max(0, total_relevant - 1)  # 자기 자신 제외
+                    recall_scores.append(same_severity_count / total_relevant if total_relevant > 0 else 0.0)
+
+        results[f'retrieval_emb_dist@{k}'] = float(np.mean(emb_dists_topk)) if emb_dists_topk else 0.0
+        results[f'retrieval_clinical_mae@{k}'] = float(np.mean(clinical_mae_topk)) if clinical_mae_topk else 0.0
+        results[f'precision@{k}'] = float(np.mean(precision_scores)) if precision_scores else 0.0
+        results[f'recall@{k}'] = float(np.mean(recall_scores)) if recall_scores else 0.0
+
+    return results
 
 
 def compute_egemaps_correlation(embeddings, egemaps_features):
@@ -1006,11 +1251,12 @@ def evaluate_embeddings(embeddings, severities, name, egemaps_features=None,
     for k, v in topk_overlap_results.items():
         print(f"      {k}: {v:.4f}")
 
-    # ===== 임상 피쳐 상관 분석 =====
-    clinical_corr_results = compute_clinical_correlation(embeddings, clinical_features)
+    # ===== 임상 피쳐 상관 분석 (거리 통계 포함) =====
     if clinical_features is not None:
         print(f"\n  [임상 평가 반영도]")
-        print(f"    임상 피쳐 거리 상관: {clinical_corr_results['clinical_corr']:.4f} (p={clinical_corr_results['clinical_pval']:.4f})")
+        clinical_corr_results = compute_clinical_correlation(embeddings, clinical_features, verbose=True)
+    else:
+        clinical_corr_results = compute_clinical_correlation(embeddings, clinical_features, verbose=False)
 
     # ===== 보조 지표: 심각도 기반 =====
     print(f"\n  [심각도 기반 - 보조 지표]")
@@ -1470,12 +1716,34 @@ def main():
         # 비교 실험 결과 저장
         all_results = []
 
+        # 전체 코퍼스 검색을 위한 설정
+        # 심각도 딕셔너리 구축 (speaker_id -> severity)
+        all_severities = {sid: sev for sid, sev in zip(results['speaker_ids'], results['severities'])}
+
+        # 전체 코퍼스 인덱스 (모든 화자)
+        all_indices = list(range(len(speaker_ids)))
+        n_total = len(all_indices)
+
+        # Split별 인덱스 미리 계산
+        split_indices_map = {
+            split_name: [i for i, s in enumerate(results['splits']) if s == split_name]
+            for split_name in ['train', 'valid', 'test']
+        }
+
+        print(f"\n전체 코퍼스 검색 설정:")
+        print(f"  - 전체 코퍼스: {n_total}명")
+        for split_name, indices in split_indices_map.items():
+            print(f"  - {split_name.upper()}: {len(indices)}명")
+
         # 1. Pre-Attention 임베딩 (태스크별 + 결합)
         print("\n" + "=" * 70)
         print("  실험 1: Attention Pooling 전 임베딩")
         print("=" * 70)
 
+        splits_to_evaluate = ['train', 'valid', 'test']
+
         for task in ['paragraph', 'word', 'ddk', 'mpt']:
+            # 전체 데이터 평가
             result = evaluate_embeddings(
                 results['pre_attention'][task],
                 results['severities'],
@@ -1485,6 +1753,39 @@ def main():
                 output_dir=output_dir
             )
             all_results.append(result)
+
+            # Split별 평가 (전체 코퍼스에서 검색)
+            print(f"\n    [Split별 검색 거리 - {task.upper()}] (전체 코퍼스 {n_total}명에서 검색)")
+            print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
+            print(f"    {'-'*90}")
+
+            # 전체 코퍼스 데이터 준비
+            corpus_emb = results['pre_attention'][task]
+            corpus_clinical = clinical_by_task[task]
+            corpus_ids = speaker_ids
+
+            for split_name in splits_to_evaluate:
+                split_indices = split_indices_map[split_name]
+                if len(split_indices) < 1:
+                    print(f"    {split_name.upper():<8} {0:>5} {n_total:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                    continue
+
+                # 쿼리 데이터 추출
+                query_emb = results['pre_attention'][task][split_indices]
+                query_clinical = [clinical_by_task[task][i] for i in split_indices]
+                query_ids = [speaker_ids[i] for i in split_indices]
+
+                # 전체 코퍼스에서 검색
+                retrieval_res = compute_retrieval_distances_with_corpus(
+                    query_emb, query_clinical, query_ids,
+                    corpus_emb, corpus_clinical, corpus_ids,
+                    query_severities=all_severities, corpus_severities=all_severities,
+                    k_values=[3, 5]
+                )
+
+                print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_total:>5} | "
+                      f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
+                      f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
 
         # Pre-attention 결합
         pre_attention_concat = np.concatenate([
@@ -1519,11 +1820,45 @@ def main():
             )
             all_results.append(result)
 
+            # Split별 평가 (전체 코퍼스에서 검색)
+            print(f"\n    [Split별 검색 거리 - {task.upper()}] (전체 코퍼스 {n_total}명에서 검색)")
+            print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
+            print(f"    {'-'*90}")
+
+            # 전체 코퍼스 데이터 준비
+            corpus_emb = results['task_specific'][task]
+            corpus_clinical = clinical_by_task[task]
+            corpus_ids = speaker_ids
+
+            for split_name in splits_to_evaluate:
+                split_indices = split_indices_map[split_name]
+                if len(split_indices) < 1:
+                    print(f"    {split_name.upper():<8} {0:>5} {n_total:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                    continue
+
+                # 쿼리 데이터 추출
+                query_emb = results['task_specific'][task][split_indices]
+                query_clinical = [clinical_by_task[task][i] for i in split_indices]
+                query_ids = [speaker_ids[i] for i in split_indices]
+
+                # 전체 코퍼스에서 검색
+                retrieval_res = compute_retrieval_distances_with_corpus(
+                    query_emb, query_clinical, query_ids,
+                    corpus_emb, corpus_clinical, corpus_ids,
+                    query_severities=all_severities, corpus_severities=all_severities,
+                    k_values=[3, 5]
+                )
+
+                print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_total:>5} | "
+                      f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
+                      f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
+
         # 3. Fused Embeddings
         print("\n" + "=" * 70)
         print("  실험 3: Fusion 임베딩")
         print("=" * 70)
 
+        # Fused Embedding (1024차원)
         result = evaluate_embeddings(
             results['fused_embedding'],
             results['severities'],
@@ -1534,6 +1869,39 @@ def main():
         )
         all_results.append(result)
 
+        # Split별 평가 (전체 코퍼스에서 검색) - Fused Embedding
+        print(f"\n    [Split별 검색 거리 - FUSED EMBEDDING] (전체 코퍼스 {n_total}명에서 검색)")
+        print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
+        print(f"    {'-'*90}")
+
+        # 전체 코퍼스 데이터 준비
+        corpus_emb_fused = results['fused_embedding']
+        corpus_clinical_fused = clinical_by_task['fused']
+
+        for split_name in splits_to_evaluate:
+            split_indices = split_indices_map[split_name]
+            if len(split_indices) < 1:
+                print(f"    {split_name.upper():<8} {0:>5} {n_total:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                continue
+
+            # 쿼리 데이터 추출
+            query_emb = results['fused_embedding'][split_indices]
+            query_clinical = [clinical_by_task['fused'][i] for i in split_indices]
+            query_ids = [speaker_ids[i] for i in split_indices]
+
+            # 전체 코퍼스에서 검색
+            retrieval_res = compute_retrieval_distances_with_corpus(
+                query_emb, query_clinical, query_ids,
+                corpus_emb_fused, corpus_clinical_fused, speaker_ids,
+                query_severities=all_severities, corpus_severities=all_severities,
+                k_values=[3, 5]
+            )
+
+            print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_total:>5} | "
+                  f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
+                  f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
+
+        # Fused Features (256차원)
         result = evaluate_embeddings(
             results['fused_features'],
             results['severities'],
@@ -1543,6 +1911,38 @@ def main():
             output_dir=output_dir
         )
         all_results.append(result)
+
+        # Split별 평가 (전체 코퍼스에서 검색) - Fused Features
+        print(f"\n    [Split별 검색 거리 - FUSED FEATURES] (전체 코퍼스 {n_total}명에서 검색)")
+        print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
+        print(f"    {'-'*90}")
+
+        # 전체 코퍼스 데이터 준비
+        corpus_emb_features = results['fused_features']
+        corpus_clinical_features = clinical_by_task['fused']
+
+        for split_name in splits_to_evaluate:
+            split_indices = split_indices_map[split_name]
+            if len(split_indices) < 1:
+                print(f"    {split_name.upper():<8} {0:>5} {n_total:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                continue
+
+            # 쿼리 데이터 추출
+            query_emb = results['fused_features'][split_indices]
+            query_clinical = [clinical_by_task['fused'][i] for i in split_indices]
+            query_ids = [speaker_ids[i] for i in split_indices]
+
+            # 전체 코퍼스에서 검색
+            retrieval_res = compute_retrieval_distances_with_corpus(
+                query_emb, query_clinical, query_ids,
+                corpus_emb_features, corpus_clinical_features, speaker_ids,
+                query_severities=all_severities, corpus_severities=all_severities,
+                k_values=[3, 5]
+            )
+
+            print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_total:>5} | "
+                  f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
+                  f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
 
         # 요약
         print("\n" + "=" * 80)
@@ -1577,82 +1977,6 @@ def main():
         print(f"  [보조 지표]")
         print(f"  - P@5 (심각도 기반): {best.get('P@5', 0):.4f}")
         print(f"  - Silhouette Score: {best.get('silhouette', 0):.4f}")
-        print("=" * 80)
-
-        # ================================================================
-        # Split별 평가 (Train / Valid / Test)
-        # ================================================================
-        print("\n\n" + "=" * 80)
-        print("  Split별 성능 평가 (Train / Valid / Test)")
-        print("=" * 80)
-
-        # 대표 임베딩 선택 (가장 좋은 성능을 보인 임베딩 사용)
-        # Pre-Attention PARAGRAPH 임베딩 사용
-        representative_embedding = results['pre_attention']['paragraph']
-        representative_egemaps = egemaps_by_task['paragraph']
-        representative_clinical = clinical_by_task['paragraph']
-
-        splits_to_evaluate = ['train', 'valid', 'test']
-        split_results_summary = {}
-
-        for split_name in splits_to_evaluate:
-            # Split에 해당하는 인덱스 추출
-            split_indices = [i for i, s in enumerate(results['splits']) if s == split_name]
-
-            if len(split_indices) < 3:
-                print(f"\n[{split_name.upper()}] 샘플 수 부족 ({len(split_indices)}명) - 건너뜀")
-                continue
-
-            # Split별 데이터 추출
-            split_embeddings = representative_embedding[split_indices]
-            split_severities = [results['severities'][i] for i in split_indices]
-            split_egemaps = [representative_egemaps[i] for i in split_indices]
-            split_clinical = [representative_clinical[i] for i in split_indices]
-            split_speaker_ids = [results['speaker_ids'][i] for i in split_indices]
-
-            print(f"\n{'='*60}")
-            print(f"  [{split_name.upper()}] 평가 (화자 {len(split_indices)}명)")
-            print(f"{'='*60}")
-
-            # 심각도 분포
-            severity_dist = {}
-            for sev in split_severities:
-                severity_dist[sev] = severity_dist.get(sev, 0) + 1
-            severity_names = {0: 'NORMAL', 1: 'MILD-MODERATE', 2: 'SEVERE'}
-            dist_str = ', '.join([f"{severity_names.get(k, k)}: {v}" for k, v in sorted(severity_dist.items())])
-            print(f"  심각도 분포: {dist_str}")
-
-            # 평가 수행
-            split_result = evaluate_embeddings(
-                split_embeddings,
-                split_severities,
-                f"{split_name.upper()} - Pre-Attention (PARAGRAPH)",
-                egemaps_features=split_egemaps,
-                clinical_features=split_clinical,
-                output_dir=None  # Split별 시각화는 생략
-            )
-
-            split_results_summary[split_name] = split_result
-
-        # Split별 요약 테이블
-        print("\n" + "=" * 80)
-        print("  Split별 성능 요약 (Pre-Attention PARAGRAPH 기준)")
-        print("=" * 80)
-
-        print(f"\n{'Split':<10} {'화자수':>8} {'eGeMAPS':>10} {'임상피쳐':>10} {'Top3':>8} {'Top5':>8} {'P@5':>8}")
-        print("-" * 70)
-
-        for split_name in splits_to_evaluate:
-            if split_name in split_results_summary:
-                r = split_results_summary[split_name]
-                n_speakers = len([s for s in results['splits'] if s == split_name])
-                egemaps_corr = r.get('egemaps_corr', 0)
-                clinical_corr = r.get('clinical_corr', 0)
-                top3 = r.get('TopK_Overlap@3', 0)
-                top5 = r.get('TopK_Overlap@5', 0)
-                p5 = r.get('P@5', 0)
-                print(f"{split_name.upper():<10} {n_speakers:>8} {egemaps_corr:>10.4f} {clinical_corr:>10.4f} {top3:>8.4f} {top5:>8.4f} {p5:>8.4f}")
-
         print("=" * 80)
 
     finally:
