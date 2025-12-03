@@ -1245,35 +1245,13 @@ def evaluate_embeddings(embeddings, severities, name, egemaps_features=None,
     egemaps_corr_results = compute_egemaps_correlation(embeddings, egemaps_features)
     topk_overlap_results = compute_topk_overlap(embeddings, egemaps_features)
 
-    print(f"\n  [음향 특성 반영도 - 주요 지표]")
-    print(f"    eGeMAPS 거리 상관: {egemaps_corr_results['egemaps_corr']:.4f} (p={egemaps_corr_results['egemaps_pval']:.4f})")
-    print(f"    Top-K 일치율 (eGeMAPS):")
-    for k, v in topk_overlap_results.items():
-        print(f"      {k}: {v:.4f}")
-
-    # ===== 임상 피쳐 상관 분석 (거리 통계 포함) =====
-    if clinical_features is not None:
-        print(f"\n  [임상 평가 반영도]")
-        clinical_corr_results = compute_clinical_correlation(embeddings, clinical_features, verbose=True)
-    else:
-        clinical_corr_results = compute_clinical_correlation(embeddings, clinical_features, verbose=False)
+    # ===== 임상 피쳐 상관 분석 =====
+    clinical_corr_results = compute_clinical_correlation(embeddings, clinical_features, verbose=False)
 
     # ===== 보조 지표: 심각도 기반 =====
-    print(f"\n  [심각도 기반 - 보조 지표]")
-
-    # Precision@K
     precision_results = compute_precision_at_k(embeddings, severities)
-    print(f"    Precision@K (동일 심각도):")
-    for k, v in precision_results.items():
-        print(f"      {k}: {v:.4f}")
-
-    # Silhouette Score
     sil_results = compute_silhouette(embeddings, severities)
-    print(f"    Silhouette Score: {sil_results['silhouette']:.4f}")
-
-    # 클래스 내/간 유사도
     ratio_results = compute_intra_inter_ratio(embeddings, severities)
-    print(f"    클래스 내/간 비율: {ratio_results['ratio']:.4f}")
 
     # 시각화 (output_dir이 지정된 경우)
     viz_path = None
@@ -1715,6 +1693,7 @@ def main():
 
         # 비교 실험 결과 저장
         all_results = []
+        retrieval_summary = {}  # 검색 평가 결과 요약 (TEST split 기준)
 
         # Train 코퍼스 검색을 위한 설정
         # 심각도 딕셔너리 구축 (speaker_id -> severity)
@@ -1756,9 +1735,9 @@ def main():
             all_results.append(result)
 
             # Split별 평가 (Train 코퍼스에서 검색)
-            print(f"\n    [Split별 검색 거리 - {task.upper()}] (Train 코퍼스 {n_train}명에서 검색)")
-            print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
-            print(f"    {'-'*90}")
+            print(f"\n  [{task.upper()}]")
+            print(f"  {'Split':<8} {'쿼리':>5} {'코퍼스':>7} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
+            print(f"  {'-'*90}")
 
             # Train 코퍼스 데이터 준비 (코퍼스는 Train만 사용)
             corpus_emb = results['pre_attention'][task][train_indices]
@@ -1768,7 +1747,7 @@ def main():
             for split_name in splits_to_evaluate:
                 split_indices = split_indices_map[split_name]
                 if len(split_indices) < 1:
-                    print(f"    {split_name.upper():<8} {0:>5} {n_train:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                    print(f"  {split_name.upper():<8} {0:>5} {n_train:>7} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
                     continue
 
                 # 쿼리 데이터 추출
@@ -1784,9 +1763,14 @@ def main():
                     k_values=[3, 5]
                 )
 
-                print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_train:>5} | "
+                print(f"  {split_name.upper():<8} {len(split_indices):>5} {n_train:>7} | "
                       f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
                       f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
+
+                # TEST split 결과 저장
+                if split_name == 'test':
+                    key = f"Pre-Attention ({task.upper()})"
+                    retrieval_summary[key] = retrieval_res
 
         # Pre-attention 결합
         pre_attention_concat = np.concatenate([
@@ -1805,58 +1789,9 @@ def main():
         )
         all_results.append(result)
 
-        # 2. Task-Specific 임베딩 (Attention Pooling 후)
+        # 2. Fused Embeddings
         print("\n" + "=" * 70)
-        print("  실험 2: Attention Pooling 후 임베딩")
-        print("=" * 70)
-
-        for task in ['paragraph', 'word', 'ddk', 'mpt']:
-            result = evaluate_embeddings(
-                results['task_specific'][task],
-                results['severities'],
-                f"Post-Attention ({task.upper()})",
-                egemaps_features=egemaps_by_task[task],
-                clinical_features=clinical_by_task[task],
-                output_dir=output_dir
-            )
-            all_results.append(result)
-
-            # Split별 평가 (Train 코퍼스에서 검색)
-            print(f"\n    [Split별 검색 거리 - {task.upper()}] (Train 코퍼스 {n_train}명에서 검색)")
-            print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
-            print(f"    {'-'*90}")
-
-            # Train 코퍼스 데이터 준비 (코퍼스는 Train만 사용)
-            corpus_emb = results['task_specific'][task][train_indices]
-            corpus_clinical = [clinical_by_task[task][i] for i in train_indices]
-            corpus_ids = [speaker_ids[i] for i in train_indices]
-
-            for split_name in splits_to_evaluate:
-                split_indices = split_indices_map[split_name]
-                if len(split_indices) < 1:
-                    print(f"    {split_name.upper():<8} {0:>5} {n_train:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
-                    continue
-
-                # 쿼리 데이터 추출
-                query_emb = results['task_specific'][task][split_indices]
-                query_clinical = [clinical_by_task[task][i] for i in split_indices]
-                query_ids = [speaker_ids[i] for i in split_indices]
-
-                # Train 코퍼스에서 검색
-                retrieval_res = compute_retrieval_distances_with_corpus(
-                    query_emb, query_clinical, query_ids,
-                    corpus_emb, corpus_clinical, corpus_ids,
-                    query_severities=all_severities, corpus_severities=train_severities,
-                    k_values=[3, 5]
-                )
-
-                print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_train:>5} | "
-                      f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
-                      f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
-
-        # 3. Fused Embeddings
-        print("\n" + "=" * 70)
-        print("  실험 3: Fusion 임베딩")
+        print("  실험 2: Fusion 임베딩")
         print("=" * 70)
 
         # Fused Embedding (1024차원)
@@ -1871,9 +1806,9 @@ def main():
         all_results.append(result)
 
         # Split별 평가 (Train 코퍼스에서 검색) - Fused Embedding
-        print(f"\n    [Split별 검색 거리 - FUSED EMBEDDING] (Train 코퍼스 {n_train}명에서 검색)")
-        print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
-        print(f"    {'-'*90}")
+        print(f"\n  [FUSED EMBEDDING]")
+        print(f"  {'Split':<8} {'쿼리':>5} {'코퍼스':>7} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
+        print(f"  {'-'*90}")
 
         # Train 코퍼스 데이터 준비 (코퍼스는 Train만 사용)
         corpus_emb_fused = results['fused_embedding'][train_indices]
@@ -1883,7 +1818,7 @@ def main():
         for split_name in splits_to_evaluate:
             split_indices = split_indices_map[split_name]
             if len(split_indices) < 1:
-                print(f"    {split_name.upper():<8} {0:>5} {n_train:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                print(f"  {split_name.upper():<8} {0:>5} {n_train:>7} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
                 continue
 
             # 쿼리 데이터 추출
@@ -1899,9 +1834,13 @@ def main():
                 k_values=[3, 5]
             )
 
-            print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_train:>5} | "
+            print(f"  {split_name.upper():<8} {len(split_indices):>5} {n_train:>7} | "
                   f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
                   f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
+
+            # TEST split 결과 저장
+            if split_name == 'test':
+                retrieval_summary["Fused Embedding (1024차원)"] = retrieval_res
 
         # Fused Features (256차원)
         result = evaluate_embeddings(
@@ -1915,9 +1854,9 @@ def main():
         all_results.append(result)
 
         # Split별 평가 (Train 코퍼스에서 검색) - Fused Features
-        print(f"\n    [Split별 검색 거리 - FUSED FEATURES] (Train 코퍼스 {n_train}명에서 검색)")
-        print(f"    {'Split':<8} {'쿼리':>5} {'코퍼스':>5} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
-        print(f"    {'-'*90}")
+        print(f"\n  [FUSED FEATURES]")
+        print(f"  {'Split':<8} {'쿼리':>5} {'코퍼스':>7} | {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6} | {'Emb@5':>8} {'MAE@5':>8} {'P@5':>6}")
+        print(f"  {'-'*90}")
 
         # Train 코퍼스 데이터 준비 (코퍼스는 Train만 사용)
         corpus_emb_features = results['fused_features'][train_indices]
@@ -1927,7 +1866,7 @@ def main():
         for split_name in splits_to_evaluate:
             split_indices = split_indices_map[split_name]
             if len(split_indices) < 1:
-                print(f"    {split_name.upper():<8} {0:>5} {n_train:>5} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
+                print(f"  {split_name.upper():<8} {0:>5} {n_train:>7} | {'N/A':>8} {'N/A':>8} {'N/A':>6} | {'N/A':>8} {'N/A':>8} {'N/A':>6}")
                 continue
 
             # 쿼리 데이터 추출
@@ -1943,43 +1882,40 @@ def main():
                 k_values=[3, 5]
             )
 
-            print(f"    {split_name.upper():<8} {len(split_indices):>5} {n_train:>5} | "
+            print(f"  {split_name.upper():<8} {len(split_indices):>5} {n_train:>7} | "
                   f"{retrieval_res['retrieval_emb_dist@3']:>8.4f} {retrieval_res['retrieval_clinical_mae@3']:>8.4f} {retrieval_res['precision@3']:>6.3f} | "
                   f"{retrieval_res['retrieval_emb_dist@5']:>8.4f} {retrieval_res['retrieval_clinical_mae@5']:>8.4f} {retrieval_res['precision@5']:>6.3f}")
 
+            # TEST split 결과 저장
+            if split_name == 'test':
+                retrieval_summary["Fused Features (256차원)"] = retrieval_res
+
         # 요약
         print("\n" + "=" * 80)
-        print("  종합 비교 (eGeMAPS 상관계수 기준 정렬)")
+        print("  종합 비교 (TEST Split 검색 평가 - MAE@3 기준 정렬)")
         print("=" * 80)
 
-        # eGeMAPS 상관계수 기준 정렬 (높을수록 좋음)
-        sorted_results = sorted(all_results, key=lambda x: x.get('egemaps_corr', 0), reverse=True)
+        # MAE@3 기준 정렬 (낮을수록 좋음)
+        sorted_keys = sorted(retrieval_summary.keys(),
+                            key=lambda k: retrieval_summary[k].get('retrieval_clinical_mae@3', float('inf')))
 
-        # 주요 지표: eGeMAPS 상관, 임상 상관, Top-K 일치율
-        print(f"\n{'임베딩':<35} {'차원':>6} {'eGeMAPS':>10} {'임상피쳐':>10} {'Top3':>8} {'Top5':>8} {'P@5':>8}")
-        print("-" * 95)
+        # 검색 평가 지표 출력
+        print(f"\n{'임베딩':<35} {'Emb@3':>8} {'MAE@3':>8} {'P@3':>6}")
+        print("-" * 60)
 
-        for r in sorted_results:
-            egemaps_corr = r.get('egemaps_corr', 0)
-            clinical_corr = r.get('clinical_corr', 0)
-            top3_overlap = r.get('TopK_Overlap@3', 0)
-            top5_overlap = r.get('TopK_Overlap@5', 0)
-            print(f"{r['name']:<35} {r['dim']:>6} {egemaps_corr:>10.4f} {clinical_corr:>10.4f} {top3_overlap:>8.4f} {top5_overlap:>8.4f} {r.get('P@5', 0):>8.4f}")
+        for key in sorted_keys:
+            res = retrieval_summary[key]
+            print(f"{key:<35} {res['retrieval_emb_dist@3']:>8.4f} {res['retrieval_clinical_mae@3']:>8.4f} {res['precision@3']:>6.3f}")
 
         # 최적 임베딩 추천
-        best = sorted_results[0]
-        print("\n" + "=" * 80)
-        print(f"  추천 임베딩: {best['name']}")
-        print(f"  [주요 지표]")
-        print(f"  - eGeMAPS 상관계수: {best.get('egemaps_corr', 0):.4f} (임베딩-음성특성 거리 상관)")
-        print(f"  - 임상 피쳐 상관계수: {best.get('clinical_corr', 0):.4f} (임베딩-임상평가 거리 상관)")
-        top3 = best.get('TopK_Overlap@3', 0)
-        top5 = best.get('TopK_Overlap@5', 0)
-        if top3 > 0 or top5 > 0:
-            print(f"  - Top-K 일치율: Top3={top3:.4f}, Top5={top5:.4f}")
-        print(f"  [보조 지표]")
-        print(f"  - P@5 (심각도 기반): {best.get('P@5', 0):.4f}")
-        print(f"  - Silhouette Score: {best.get('silhouette', 0):.4f}")
+        if sorted_keys:
+            best_key = sorted_keys[0]
+            best_res = retrieval_summary[best_key]
+            print("\n" + "=" * 80)
+            print(f"  추천 임베딩: {best_key}")
+            print(f"  - Emb@3 (코사인 거리): {best_res['retrieval_emb_dist@3']:.4f}")
+            print(f"  - MAE@3 (임상 피쳐 MAE): {best_res['retrieval_clinical_mae@3']:.4f}")
+            print(f"  - P@3 (동일 심각도 비율): {best_res['precision@3']:.3f}")
         print("=" * 80)
 
     finally:
