@@ -146,7 +146,7 @@ class EgemapsLoader:
         if not self.csv_path.exists():
             raise FileNotFoundError(f"eGeMAPS CSV 파일을 찾을 수 없습니다: {self.csv_path}")
 
-        self.df = pd.read_csv(self.csv_path, encoding='utf-8-sig')
+        self.df = pd.read_csv(self.csv_path, encoding='utf-8')
 
         # 특징 컬럼 식별 (메타데이터 제외)
         self.feature_cols = [col for col in self.df.columns if col not in EGEMAPS_METADATA_COLS]
