@@ -317,12 +317,8 @@ poetry.toml
 pyrightconfig.json
 
 ### VisualStudioCode ###
-# launch.json / settings.json 은 로컬 절대경로를 담으므로 추적하지 않는다.
-# 대신 .vscode/launch.json.example 을 템플릿으로 제공한다.
-.vscode/*
-!.vscode/launch.json.example
-!.vscode/extensions.json
-!.vscode/*.code-snippets
+# 에디터 설정은 로컬 절대경로를 담으므로 전체를 추적하지 않는다.
+.vscode/
 
 # Local History for Visual Studio Code
 .history/
