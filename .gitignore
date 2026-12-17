@@ -317,10 +317,10 @@ poetry.toml
 pyrightconfig.json
 
 ### VisualStudioCode ###
+# launch.json / settings.json 은 로컬 절대경로를 담으므로 추적하지 않는다.
+# 대신 .vscode/launch.json.example 을 템플릿으로 제공한다.
 .vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
+!.vscode/launch.json.example
 !.vscode/extensions.json
 !.vscode/*.code-snippets
 
@@ -348,3 +348,14 @@ test_results
 xai_results
 xai_reports
 cache
+
+### 프로젝트 전용 제외 항목 ###
+
+# 평가 산출물 — 화자별 예측이 포함되므로 통째로 제외한다.
+# 공개할 집계 지표는 results/ 로 선별 복사한다.
+evaluation_results/
+test_results/
+xai_results/
+xai_reports/
+test_xai_output/
+cm_logs/
