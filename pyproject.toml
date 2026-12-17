@@ -1,13 +1,31 @@
 [project]
-name = "whisper-ddk-all-task"
+name = "xai-dysarthria-multitask"
 version = "0.1.0"
-description = "Add your description here"
+description = "Whisper 기반 멀티태스크 마비말장애 심각도 분류 및 설명가능성(XAI) 연구 코드"
 readme = "README.md"
 requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+authors = [
+    { name = "Sogang University ISDS Lab" },
+]
+keywords = [
+    "dysarthria",
+    "speech-pathology",
+    "whisper",
+    "multi-task-learning",
+    "explainable-ai",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
+    "accelerate>=1.12.0",
     "librosa>=0.11.0",
     "matplotlib>=3.10.6",
-    "opensmile>=2.6.0",
     "pydub>=0.25.1",
     "python-dotenv>=1.1.1",
     "pytorch-lightning>=2.5.5",
@@ -19,5 +37,19 @@ dependencies = [
     "torchcodec>=0.7.0",
     "torchvision>=0.23.0",
     "transformers>=4.56.2",
-    "umap-learn>=0.5.9.post2",
+]
+
+[project.optional-dependencies]
+# SHAP 기반 XAI (xai/shap_xai.py)
+shap = ["shap>=0.46.0"]
+
+# 임베딩 차원축소 시각화
+viz = ["umap-learn>=0.5.9.post2"]
+
+[project.urls]
+Repository = "https://github.com/sogang-isds/XAI_Integration_Model"
+
+[dependency-groups]
+dev = [
+    "git-filter-repo>=2.47.0",
 ]
