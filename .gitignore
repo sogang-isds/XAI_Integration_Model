@@ -346,7 +346,6 @@ xai_reports
 cache
 
 ### 프로젝트 전용 제외 항목 ###
-
 # 평가 산출물 — 화자별 예측이 포함되므로 통째로 제외한다.
 # 공개할 집계 지표는 results/ 로 선별 복사한다.
 evaluation_results/
